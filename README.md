@@ -2,7 +2,7 @@
 
 Windows 10/11 局域网 RDP 一键配置、状态检查和生命周期管理工具。
 
-当前代码基线：**1.2**（含 Public 网络支持、多入口管理和生命周期状态一致性修复）。
+当前代码基线：**1.3**（含并发操作锁、提权退出码回传、受管账户密码策略加固，以及可重复的静态/单元检查）。
 
 - 发布下载：<https://github.com/XiaozheQAQ/Enable-RDP/releases>
 - 生命周期审计报告：[RDP-QuickAccess-1.2-Lifecycle-Audit.md](RDP-QuickAccess-1.2-Lifecycle-Audit.md)
@@ -12,7 +12,7 @@ Windows 10/11 局域网 RDP 一键配置、状态检查和生命周期管理工�
 ## 功能
 
 - 开启/维护 RDP，强制启用 NLA。
-- 创建或轮换独立本地账户 `rdp_access`，使用 24 位 CSPRNG 随机密码。
+- 创建或轮换独立本地账户 `rdp_access`，使用 24 位 CSPRNG 随机密码，并禁止该账户自行改密。
 - 创建仅允许 `LocalSubnet` 的 TCP 3389 入站防火墙规则。
 - 支持 `Domain` / `Private` / `Public` 网络配置文件，不自动修改网络类别。
 - 关闭新的 RDP 连接，但保留账户和状态快照。
@@ -20,7 +20,7 @@ Windows 10/11 局域网 RDP 一键配置、状态检查和生命周期管理工�
 - 只读状态检查。
 - 按快照完整恢复运行前配置。
 - 多入口 BAT，所有业务逻辑仍集中在 `RDP-QuickAccess.ps1`。
-- 同一时间只允许一个操作实例，避免并发修改。
+- 同一时间只允许一个修改类操作实例，避免并发改写账户、防火墙或状态快照。只读 `-Status` / `-Help` 不占用该锁。
 
 ## 系统要求
 
@@ -37,7 +37,7 @@ Windows 10/11 局域网 RDP 一键配置、状态检查和生命周期管理工�
 3. 双击 `RDP-Enable.bat`，在 UAC 提示中允许管理员权限。
 4. 记录窗口显示的连接地址、账户和一次性密码。
 
-所有 BAT 都会自动请求管理员权限，使用自身目录定位 PS1，支持中文和空格路径。
+所有 BAT 都会自动请求管理员权限，使用自身目录定位 PS1，支持中文和空格路径。提权后的窗口会等待实际操作结束，并把退出码返回给调用方。
 
 ## 入口与参数
 
@@ -97,11 +97,11 @@ Windows 10/11 局域网 RDP 一键配置、状态检查和生命周期管理工�
 
 只读显示：
 
-- Windows 版本、RDP、NLA、Listener、TermService。
+- 工具版本、Windows 版本、RDP、NLA、Listener、TermService。
 - 当前活动网络配置文件、三种防火墙 Profile。
 - 受管规则、TCP 3389、LocalSubnet、三 Profile 属性。
-- 账户存在、启用、Remote Desktop Users、Administrators。
-- 状态快照和状态目录 ACL。
+- 账户存在、启用、Remote Desktop Users、Administrators、是否允许自行改密。
+- 状态快照、LastApplied 和状态目录 ACL。
 
 ### 恢复 / RestoreOriginal
 
@@ -126,6 +126,7 @@ Windows 10/11 局域网 RDP 一键配置、状态检查和生命周期管理工�
 
 - 账户固定为 `rdp_access`，不是 Windows 主账户。
 - 密码为 24 位 CSPRNG 随机值，只在成功后显示一次，不保存、不写日志、不自动复制。
+- 受管账户要求密码、密码不过期，且不允许自行修改密码；密码只由本工具在启用时轮换。
 - 账户不属于 Administrators；删除前如果发现，会先移除管理员成员资格。
 - 删除账户前检查 `quser`、登录会话和进程所属用户。
 - 存在活动/断开未注销会话时拒绝删除，不强制注销、不结束用户进程。
@@ -152,7 +153,9 @@ Windows 10/11 局域网 RDP 一键配置、状态检查和生命周期管理工�
 - `1`：操作失败、被拒绝，或组合操作只完成 PARTIAL。
 - `2`：主 BAT 收到不支持或过多的参数。
 
-BAT 会把 PowerShell 的退出码返回给调用方；提权失败也会返回非 0。
+BAT 会等待提权后的实际操作结束，并把 PowerShell 的退出码返回给调用方；提权失败也会返回非 0。
+
+自动化或无人值守运行时，可设置环境变量 `RDPQA_NOPAUSE=1` 跳过暂停。
 
 ## 常见问题
 
@@ -201,7 +204,16 @@ RDP-Disable-And-Delete.bat          关闭并删除
 RDP-Status.bat                      只读状态
 RDP-Restore-Original.bat            完整恢复
 RDP-QuickAccess-1.2-Lifecycle-Audit.md  生命周期审计报告
+tests/Invoke-Tests.ps1              语法、纯函数和入口脚本检查
 ```
+
+本地可运行：
+
+```text
+pwsh -File tests/Invoke-Tests.ps1
+```
+
+这些检查不修改 Windows 账户、防火墙或注册表。真实 Enable / Disable / Restore 仍需在 Windows 10/11 管理员环境中验证。
 
 ## 安全说明
 
