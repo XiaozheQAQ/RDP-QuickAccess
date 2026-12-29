@@ -1,0 +1,39 @@
+name: validate
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Parse scripts and run unit checks
+        shell: pwsh
+        run: ./tests/Invoke-Tests.ps1
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Windows PowerShell 5.1 checks
+        shell: powershell
+        run: .\tests\Invoke-Tests.ps1
+      - name: PowerShell 7 checks
+        shell: pwsh
+        run: .\tests\Invoke-Tests.ps1
+      - name: BAT help and argument checks without elevation
+        shell: cmd
+        run: |
+          set RDPQA_NOPAUSE=1
+          call RDP-QuickAccess.bat -Help
+          if errorlevel 1 exit /b 1
+          call RDP-QuickAccess.bat -Nope
+          if errorlevel 3 exit /b 1
+          if not errorlevel 2 exit /b 1
+          call RDP-QuickAccess.bat -Status -Help
+          if errorlevel 3 exit /b 1
+          if not errorlevel 2 exit /b 1
+          echo BAT argument checks passed
+          exit /b 0

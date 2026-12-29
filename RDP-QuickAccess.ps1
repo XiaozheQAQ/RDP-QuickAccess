@@ -1,7 +1,7 @@
 ﻿#requires -Version 5.1
 <#
 .SYNOPSIS
-    Windows 10/11 局域网 RDP 一键配置、状态检查和关闭工具。
+    Windows 10/11 局域网 RDP 一键配置、状态检查和生命周期管理工具。
 
 .DESCRIPTION
     仅面向局域网 RDP：
@@ -9,13 +9,14 @@
       * 创建独立标准本地账户 rdp_access，使用加密随机密码；
       * 创建仅允许 LocalSubnet、Domain/Private/Public 的 TCP 3389 防火墙规则；
       * 自动发现 RFC1918 内网 IPv4 地址；
-      * 支持 -Status 只读检查和 -Disable 回滚关闭；
+      * 支持 -Status 只读检查、-DisableRdp 关闭接入，以及 -RestoreOriginal / -Disable 完整恢复；
       * 支持 Public/Private/Domain 网络配置文件；LocalSubnet 不等于只有你的设备；
       * 不保存明文密码，不自动复制密码。
 
 .NOTES
     需要 Windows PowerShell 5.1 和管理员权限。
     不支持 Windows 家庭版（Home）以及 Windows Server。
+    当前版本：1.3
 #>
 [CmdletBinding()]
 param(
@@ -42,7 +43,11 @@ try {
 }
 
 $script:AppTitle            = 'RDP QUICK ACCESS'
+$script:AppVersion          = '1.3'
 $script:AccountName         = 'rdp_access'
+$script:OperationMutexName  = 'Global\RDP-QuickAccess-Instance'
+$script:OperationMutex      = $null
+$script:OperationMutexOwned = $false
 $script:ManagedDescription  = 'Managed by RDP-QuickAccess'
 $script:FirewallRuleName    = 'RDP-QuickAccess-TCP'
 $script:FirewallRuleGroup   = 'RDP-QuickAccess'
@@ -55,7 +60,11 @@ $script:PolicyKey           = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Term
 
 $programData = [Environment]::GetFolderPath('CommonApplicationData')
 if ([string]::IsNullOrWhiteSpace($programData)) {
-    $programData = Join-Path -Path $env:SystemDrive -ChildPath 'ProgramData'
+    if (-not [string]::IsNullOrWhiteSpace($env:SystemDrive)) {
+        $programData = Join-Path -Path $env:SystemDrive -ChildPath 'ProgramData'
+    } else {
+        $programData = Join-Path -Path ([System.IO.Path]::GetTempPath()) -ChildPath 'RDP-QuickAccess-ProgramData'
+    }
 }
 $script:StateDirectory = Join-Path -Path $programData -ChildPath 'RDP-QuickAccess'
 $script:StatePath      = Join-Path -Path $script:StateDirectory -ChildPath 'state.json'
@@ -126,6 +135,7 @@ function Write-Failure {
     Write-Host ('=' * 40) -ForegroundColor Red
     Write-Host '       RDP QUICK ACCESS - FAILED' -ForegroundColor Red
     Write-Host ('=' * 40) -ForegroundColor Red
+    Write-Host ("版本：{0}" -f $script:AppVersion) -ForegroundColor DarkGray
     Write-Host '状态：未完成 / 配置失败' -ForegroundColor Red
     Write-Host ''
     Write-Host '原因：' -ForegroundColor Yellow
@@ -133,7 +143,7 @@ function Write-Failure {
     Write-Host ''
     Write-Host '没有输出虚假的成功状态。请根据以上原因处理后重新运行。' -ForegroundColor Yellow
     Write-Host '如果失败发生在创建账户之后，重新运行会轮换密码并重新显示凭证。' -ForegroundColor Yellow
-    Write-Host '如需回滚本工具已做的部分修改，请运行 RDP-QuickAccess.bat -Disable。' -ForegroundColor Yellow
+    Write-Host '如需回滚本工具已做的部分修改，请运行 RDP-Restore-Original.bat。' -ForegroundColor Yellow
     Write-Host ('=' * 40) -ForegroundColor Red
 }
 
@@ -179,6 +189,64 @@ function Assert-Administrator {
     if (-not (Test-Administrator)) {
         throw '此操作需要管理员权限。请双击 RDP-QuickAccess.bat，或右键以管理员身份运行。'
     }
+}
+
+function Enter-OperationLock {
+    if ($script:OperationMutexOwned) {
+        return
+    }
+
+    $createdNew = $false
+    try {
+        $script:OperationMutex = New-Object -TypeName System.Threading.Mutex -ArgumentList @($false, $script:OperationMutexName, [ref]$createdNew)
+    } catch {
+        throw "无法创建操作锁：$($_.Exception.Message)"
+    }
+
+    $acquired = $false
+    try {
+        $acquired = $script:OperationMutex.WaitOne(0)
+    } catch [System.Threading.AbandonedMutexException] {
+        $acquired = $true
+    } catch {
+        throw "无法获取操作锁：$($_.Exception.Message)"
+    }
+
+    if (-not $acquired) {
+        try { $script:OperationMutex.Dispose() } catch { }
+        $script:OperationMutex = $null
+        throw '已有另一个 RDP-QuickAccess 操作正在运行。请等待其完成后再试，避免并发修改账户、防火墙或状态快照。'
+    }
+
+    $script:OperationMutexOwned = $true
+}
+
+function Exit-OperationLock {
+    if ($null -eq $script:OperationMutex) {
+        $script:OperationMutexOwned = $false
+        return
+    }
+
+    try {
+        if ($script:OperationMutexOwned) {
+            $script:OperationMutex.ReleaseMutex()
+        }
+    } catch {
+        # 释放失败不覆盖主流程结果。
+    } finally {
+        try { $script:OperationMutex.Dispose() } catch { }
+        $script:OperationMutex = $null
+        $script:OperationMutexOwned = $false
+    }
+}
+
+function Test-IsReparsePoint {
+    param([Parameter(Mandatory = $true)][string]$Path)
+    $item = Get-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue
+    if ($null -eq $item) {
+        return $false
+    }
+    return (($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0)
 }
 
 function Assert-Prerequisites {
@@ -280,6 +348,23 @@ function Test-RdpHostSupport {
 # ---------------------------------------------------------------------------
 # 注册表、组策略和 TermService
 # ---------------------------------------------------------------------------
+
+function Set-RdpRegistryDword {
+    param(
+        [Parameter(Mandatory = $true)][string]$Path,
+        [Parameter(Mandatory = $true)][string]$Name,
+        [Parameter(Mandatory = $true)][int]$Value
+    )
+    Set-ItemProperty -LiteralPath $Path -Name $Name -Value $Value -Type DWord -ErrorAction Stop
+}
+
+function Remove-RdpRegistryValue {
+    param(
+        [Parameter(Mandatory = $true)][string]$Path,
+        [Parameter(Mandatory = $true)][string]$Name
+    )
+    Remove-ItemProperty -LiteralPath $Path -Name $Name -ErrorAction Stop
+}
 
 function Get-RegistryValueInfo {
     param(
@@ -391,13 +476,13 @@ function Set-RdpRegistryEnabled {
     }
 
     # 先强制 NLA，再启用 RDP，避免出现“已开启 RDP 但 NLA 尚未生效”的窗口。
-    Set-ItemProperty -LiteralPath $script:RdpTcpKey -Name 'UserAuthentication' -Value 1 -Type DWord -ErrorAction Stop
+    Set-RdpRegistryDword -Path $script:RdpTcpKey -Name 'UserAuthentication' -Value 1
     $nlaCheck = Get-RdpRegistryState
     if (-not $nlaCheck.NlaEnabled) {
         throw '写入 UserAuthentication=1 后验证失败，NLA 仍未启用。'
     }
 
-    Set-ItemProperty -LiteralPath $script:TsKey -Name 'fDenyTSConnections' -Value 0 -Type DWord -ErrorAction Stop
+    Set-RdpRegistryDword -Path $script:TsKey -Name 'fDenyTSConnections' -Value 0
     $after = Get-RdpRegistryState
     if (-not $after.RdpEnabled) {
         throw '写入 fDenyTSConnections=0 后验证失败，RDP 仍未启用。'
@@ -419,7 +504,7 @@ function Initialize-TermService {
     $startMode = [string]$wmi.StartMode
 
     if ($startMode -eq 'Disabled') {
-        Write-Warn 'TermService 当前启动类型为 Disabled，将临时改为 Manual；原始配置已记录，可用 -Disable 恢复。'
+        Write-Warn 'TermService 当前启动类型为 Disabled，将临时改为 Manual；原始配置已记录，可用 RDP-Restore-Original.bat 恢复。'
         $State.TermService.StartupTypeChanged = $true
         Save-StateFile -State $State
         Set-Service -Name 'TermService' -StartupType Manual -ErrorAction Stop
@@ -593,12 +678,25 @@ function Get-StateDirectoryAclInfo {
 # ---------------------------------------------------------------------------
 
 function Read-StateFile {
+    if (Test-Path -LiteralPath $script:StateDirectory) {
+        if (Test-IsReparsePoint -Path $script:StateDirectory) {
+            throw "状态目录是重解析点，拒绝读取：$script:StateDirectory"
+        }
+    }
+
     if (-not (Test-Path -LiteralPath $script:StatePath -PathType Leaf)) {
         return $null
     }
 
+    if (Test-IsReparsePoint -Path $script:StatePath) {
+        throw "状态文件是重解析点，拒绝读取：$script:StatePath"
+    }
+
     try {
         $raw = [System.IO.File]::ReadAllText($script:StatePath, [System.Text.Encoding]::UTF8)
+        if ($raw.Length -gt 0 -and [int][char]$raw[0] -eq 0xFEFF) {
+            $raw = $raw.Substring(1)
+        }
         if ([string]::IsNullOrWhiteSpace($raw)) {
             throw '状态文件为空'
         }
@@ -675,8 +773,7 @@ function Save-StateFile {
         New-Item -ItemType Directory -Path $script:StateDirectory -Force -ErrorAction Stop | Out-Null
     }
 
-    $directoryItem = Get-Item -LiteralPath $script:StateDirectory -Force -ErrorAction Stop
-    if (($directoryItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+    if (Test-IsReparsePoint -Path $script:StateDirectory) {
         throw "状态目录是重解析点，拒绝写入：$script:StateDirectory"
     }
 
@@ -690,8 +787,7 @@ function Save-StateFile {
     $json = $State | ConvertTo-Json -Depth 10
     $tempPath = $script:StatePath + '.tmp'
     foreach ($candidate in @($script:StatePath, $tempPath)) {
-        $candidateItem = Get-Item -LiteralPath $candidate -Force -ErrorAction SilentlyContinue
-        if ($null -ne $candidateItem -and (($candidateItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0)) {
+        if ((Test-Path -LiteralPath $candidate) -and (Test-IsReparsePoint -Path $candidate)) {
             throw "状态文件路径是重解析点，拒绝写入：$candidate"
         }
     }
@@ -907,7 +1003,7 @@ function Get-RdpAccountSessionInfo {
         foreach ($association in $associations) {
             if ($null -eq $association.Antecedent) { continue }
             $name = [string]$association.Antecedent.Name
-            if ($name -ne $script:AccountName) { continue }
+            if (-not [string]::Equals($name, $script:AccountName, [System.StringComparison]::OrdinalIgnoreCase)) { continue }
             $domain = [string]$association.Antecedent.Domain
             if (-not [string]::IsNullOrWhiteSpace($domain) -and $domain -ne $env:COMPUTERNAME -and $domain -ne '.') {
                 continue
@@ -931,20 +1027,29 @@ function Get-RdpAccountSessionInfo {
     }
 
     try {
-        $quserOutput = @(& quser 2>$null)
-        if ($LASTEXITCODE -eq 0) {
-            $checked = $true
-            $pattern = '(?i)(^|[\s>])' + [regex]::Escape($script:AccountName) + '([\s]|$)'
-            foreach ($line in $quserOutput) {
-                if ([string]$line -match $pattern) {
-                    $sessions.Add([pscustomobject]@{
-                        Source    = 'quser'
-                        LogonId   = ''
-                        LogonType = ''
-                        StartTime = ''
-                        Detail    = ([string]$line).Trim()
-                    })
+        $quserCommand = Get-Command -Name 'quser' -ErrorAction SilentlyContinue
+        if ($null -ne $quserCommand) {
+            $quserOutput = @(& quser 2>$null)
+            $quserExitCode = $LASTEXITCODE
+            # quser 在“没有任何会话”时通常返回 1；这仍表示检查已完成。
+            if ($quserExitCode -eq 0 -or $quserExitCode -eq 1) {
+                $checked = $true
+                if ($quserExitCode -eq 0) {
+                    $pattern = '(?i)(^|[\s>])' + [regex]::Escape($script:AccountName) + '([\s]|$)'
+                    foreach ($line in $quserOutput) {
+                        if ([string]$line -match $pattern) {
+                            $sessions.Add([pscustomobject]@{
+                                Source    = 'quser'
+                                LogonId   = ''
+                                LogonType = ''
+                                StartTime = ''
+                                Detail    = ([string]$line).Trim()
+                            })
+                        }
+                    }
                 }
+            } else {
+                $errors.Add("quser 会话检查失败：退出码 $quserExitCode")
             }
         }
     } catch {
@@ -997,14 +1102,16 @@ function Initialize-RdpAccount {
             }
 
             $secure = ConvertTo-SecureString -String $Password -AsPlainText -Force
-            Set-LocalUser -Name $script:AccountName -Password $secure -PasswordNeverExpires $true -AccountNeverExpires -ErrorAction Stop
+            Set-LocalUser -Name $script:AccountName -Password $secure -PasswordNeverExpires $true -AccountNeverExpires -UserMayChangePassword $false -ErrorAction Stop
             Write-Ok '已轮换账户密码。'
         } else {
             $secure = ConvertTo-SecureString -String $Password -AsPlainText -Force
-            New-LocalUser -Name $script:AccountName -Password $secure -Description $script:ManagedDescription -PasswordNeverExpires -AccountNeverExpires -ErrorAction Stop | Out-Null
+            New-LocalUser -Name $script:AccountName -Password $secure -Description $script:ManagedDescription -PasswordNeverExpires -AccountNeverExpires -UserMayNotChangePassword -ErrorAction Stop | Out-Null
             $createdNew = $true
             Write-Ok '已创建专用本地标准账户。'
         }
+
+        Set-LocalUser -Name $script:AccountName -PasswordNeverExpires $true -AccountNeverExpires -UserMayChangePassword $false -ErrorAction Stop
 
         if (-not (Get-RdpAccountInfo).InRdpGroup) {
             Add-LocalGroupMember -SID $script:RdpGroupSid -Member $script:AccountName -Confirm:$false -ErrorAction Stop
@@ -1017,6 +1124,9 @@ function Initialize-RdpAccount {
         if (-not $verify.DescriptionMatches) { throw "账户 $($script:AccountName) 的说明字段校验失败。" }
         if (-not $verify.InRdpGroup) { throw "账户 $($script:AccountName) 未能加入 Remote Desktop Users 组。" }
         if ($verify.InAdministrators) { throw "账户 $($script:AccountName) 意外位于 Administrators 组。" }
+        if (-not $verify.PasswordRequired) { throw "账户 $($script:AccountName) 未要求密码，已停止。" }
+        if ($verify.UserMayChangePassword) { throw "账户 $($script:AccountName) 仍允许自行修改密码，已停止。" }
+        if ($null -ne $verify.PasswordExpires) { throw "账户 $($script:AccountName) 密码仍会过期，已停止。" }
 
         return $verify
     } catch {
@@ -1100,7 +1210,9 @@ function Test-FirewallRuleConfiguration {
     } catch {
         $errors.Add("无法读取端口过滤器：$($_.Exception.Message)")
     }
-    if ($portFilters.Count -gt 0) {
+    if ($portFilters.Count -eq 0) {
+        $errors.Add('缺少端口过滤器，无法确认仅开放 TCP 3389')
+    } else {
         $protocol = [string]$portFilters[0].Protocol
         if ($protocol -ne 'TCP') {
             $errors.Add("协议不是 TCP（当前：$protocol）")
@@ -1122,7 +1234,9 @@ function Test-FirewallRuleConfiguration {
     } catch {
         $errors.Add("无法读取地址过滤器：$($_.Exception.Message)")
     }
-    if ($addressFilters.Count -gt 0) {
+    if ($addressFilters.Count -eq 0) {
+        $errors.Add('缺少地址过滤器，无法确认 RemoteAddress=LocalSubnet')
+    } else {
         $remotes = @($addressFilters[0].RemoteAddress)
         $remoteText = ($remotes -join ',')
         $allLocalSubnet = ($remotes.Count -gt 0)
@@ -1290,10 +1404,9 @@ function Get-RiskyRdpRules {
         }
         if ($portFilters.Count -eq 0) { continue }
 
-        $portText = (@($portFilters[0].LocalPort) -join ',')
-        if ($portText -eq 'Any') { continue }
         if (-not (Test-FirewallPortIncludes -Ports $portFilters[0].LocalPort -Port $script:RdpPort)) { continue }
 
+        $portText = (@($portFilters[0].LocalPort) -join ',')
         $protocol = [string]$portFilters[0].Protocol
         if ($protocol -notin @('TCP', 'Any')) { continue }
 
@@ -1312,12 +1425,16 @@ function Get-RiskyRdpRules {
         $anyRemote = ($remoteText -match '(?i)(^|,)\s*Any\s*($|,)')
 
         if ($anyRemote) {
+            $reason = 'RemoteAddress 为 Any'
+            if ($portText -eq 'Any') {
+                $reason = 'LocalPort 与 RemoteAddress 均为 Any'
+            }
             $risky.Add([pscustomobject]@{
                 DisplayName   = [string]$rule.DisplayName
                 DisplayGroup  = [string]$rule.DisplayGroup
                 Profile       = $profiles
                 RemoteAddress = $remoteText
-                Reason        = 'RemoteAddress 为 Any'
+                Reason        = $reason
             })
         }
     }
@@ -1605,6 +1722,8 @@ function Test-RdpEnabledState {
         if (-not $account.Enabled) { $errors.Add('账户已禁用') }
         if (-not $account.InRdpGroup) { $errors.Add('账户不在 Remote Desktop Users 组') }
         if ($account.InAdministrators) { $errors.Add('账户意外位于 Administrators 组') }
+        if (-not $account.PasswordRequired) { $errors.Add('账户未要求密码') }
+        if ($account.UserMayChangePassword) { $errors.Add('账户仍允许自行修改密码') }
     }
 
     $policy = Get-RdpPolicyState
@@ -1842,6 +1961,7 @@ function Invoke-Status {
     Assert-Prerequisites
 
     Write-Banner 'STATUS'
+    Write-Kv '工具版本' $script:AppVersion
 
     $systemInfo = Get-SystemInfo
     $support = Test-RdpHostSupport -SystemInfo $systemInfo
@@ -1865,7 +1985,7 @@ function Invoke-Status {
         $ruleErrors = @(Test-FirewallRuleConfiguration -Rule $rules[0])
     }
 
-    $accountOk = ($account.Exists -and $account.DescriptionMatches -and $account.Enabled -and $account.InRdpGroup -and (-not $account.InAdministrators))
+    $accountOk = ($account.Exists -and $account.DescriptionMatches -and $account.Enabled -and $account.InRdpGroup -and (-not $account.InAdministrators) -and $account.PasswordRequired -and (-not $account.UserMayChangePassword))
     $ruleOk = ($rules.Count -eq 1 -and $ruleErrors.Count -eq 0)
 
     $overall = '未启用'
@@ -2006,6 +2126,8 @@ function Invoke-Status {
         if ($account.Enabled) { Write-Kv '账户状态' '已启用' Green } else { Write-Kv '账户状态' '已禁用' Red }
         if ($account.InRdpGroup) { Write-Kv 'Remote Desktop Users' '是' Green } else { Write-Kv 'Remote Desktop Users' '否' Yellow }
         if ($account.InAdministrators) { Write-Kv 'Administrators' '是（不符合标准用户要求）' Red } else { Write-Kv 'Administrators' '否' Green }
+        if ($account.PasswordRequired) { Write-Kv '必须使用密码' '是' Green } else { Write-Kv '必须使用密码' '否' Red }
+        if ($account.UserMayChangePassword) { Write-Kv '允许自行修改密码' '是（不符合受管账户要求）' Yellow } else { Write-Kv '允许自行修改密码' '否' Green }
         if ($null -eq $account.PasswordExpires) {
             Write-Kv '密码过期时间' '不过期' Green
         } else {
@@ -2077,6 +2199,10 @@ function Invoke-Status {
         } else {
             Write-Kv '原始 UserAuthentication' '未设置'
         }
+        if ($null -ne $state.Rdp.PSObject.Properties['LastApplied']) {
+            Write-Kv '最近写入 fDenyTSConnections' ([string]$state.Rdp.LastApplied.fDenyTSConnections)
+            Write-Kv '最近写入 UserAuthentication' ([string]$state.Rdp.LastApplied.UserAuthentication)
+        }
         Write-Kv '原始 TermService 启动类型' ([string]$state.TermService.StartupTypeBefore)
         if ([bool]$state.TermService.StartupTypeChanged) {
             Write-Kv 'TermService 启动类型已修改' '是' Yellow
@@ -2120,14 +2246,107 @@ function Invoke-Status {
         Write-Warn '状态目录/文件存在非 Administrators/SYSTEM 的可写权限；下次启用时会尝试修复。'
         $riskCount++
     }
+    if ($account.Exists -and $account.DescriptionMatches -and $account.UserMayChangePassword) {
+        Write-Warn '受管账户仍允许自行修改密码；重新运行 RDP-Enable.bat 会收回该权限。'
+        $riskCount++
+    }
+    if ($account.Exists -and $account.DescriptionMatches -and -not $account.PasswordRequired) {
+        Write-Warn '受管账户当前不要求密码；请重新运行 RDP-Enable.bat 修复。'
+        $riskCount++
+    }
     if ($riskCount -eq 0) {
         Write-Ok '未发现需要特别提示的风险项。'
     }
+
+    Write-Section '建议操作'
+    $nextActions = @(Get-StatusNextActions -RdpEnabled ([bool]$rdp.RdpEnabled) -AccountExists ([bool]$account.Exists) -AccountManaged ([bool]$account.DescriptionMatches) -RuleOk $ruleOk -HasSnapshot ($null -ne $state) -Supported ([bool]$support.Supported))
+    foreach ($action in $nextActions) {
+        Write-Host ("  - {0}" -f $action) -ForegroundColor Gray
+    }
+}
+
+function Get-StatusNextActions {
+    param(
+        [bool]$RdpEnabled,
+        [bool]$AccountExists,
+        [bool]$AccountManaged,
+        [bool]$RuleOk,
+        [bool]$HasSnapshot,
+        [bool]$Supported
+    )
+
+    $actions = New-Object -TypeName 'System.Collections.Generic.List[string]'
+    if (-not $Supported) {
+        $actions.Add('当前系统不支持作为 RDP Host，请改用 Windows 10/11 专业版、企业版或教育版。')
+    }
+    if (-not $RdpEnabled) {
+        $actions.Add('如需开启局域网 RDP，请运行 RDP-Enable.bat。')
+    } else {
+        if (-not $RuleOk) {
+            $actions.Add('本工具防火墙规则不完整，可重新运行 RDP-Enable.bat 修复。')
+        }
+        $actions.Add('如需关闭新的 RDP 连接但保留账户，请运行 RDP-Disable.bat。')
+    }
+    if ($AccountExists -and $AccountManaged) {
+        $actions.Add('专用账户仍保留；删除请先注销其会话，再运行 RDP-Delete-Account.bat。')
+    }
+    if ($HasSnapshot) {
+        $actions.Add('如需恢复运行前配置，请运行 RDP-Restore-Original.bat。')
+    } elseif ($RdpEnabled -or $AccountExists) {
+        $actions.Add('当前没有状态快照；完整恢复可能无法还原最初的 RDP 注册表值。')
+    }
+    if ($actions.Count -eq 0) {
+        $actions.Add('当前无需额外操作。')
+    }
+    return $actions.ToArray()
 }
 
 # ---------------------------------------------------------------------------
 # 关闭流程
 # ---------------------------------------------------------------------------
+
+function Get-RdpRegistryRestoreDecision {
+    param(
+        [bool]$SnapshotExists,
+        $SnapshotValue,
+        [bool]$CurrentExists,
+        $CurrentValue,
+        [int]$AppliedValue
+    )
+
+    if ($SnapshotExists) {
+        if ($CurrentExists -and [int]$CurrentValue -eq [int]$SnapshotValue) {
+            return [pscustomobject]@{
+                Action  = 'AlreadyOriginal'
+                Message = "当前已是运行前状态（$([int]$SnapshotValue)），无需恢复。"
+            }
+        }
+    } elseif (-not $CurrentExists) {
+        return [pscustomobject]@{
+            Action  = 'AlreadyOriginal'
+            Message = '当前已是运行前状态（值不存在），无需恢复。'
+        }
+    }
+
+    if ((-not $CurrentExists) -or [int]$CurrentValue -ne $AppliedValue) {
+        return [pscustomobject]@{
+            Action  = 'Skipped'
+            Message = '当前值与快照和本工具最新写入值都不同，可能已被管理员修改；未覆盖。'
+        }
+    }
+
+    if ($SnapshotExists) {
+        return [pscustomobject]@{
+            Action  = 'RestoreValue'
+            Message = "已恢复为运行前的值 $([int]$SnapshotValue)。"
+        }
+    }
+
+    return [pscustomobject]@{
+        Action  = 'RemoveValue'
+        Message = '已删除运行前不存在的注册表值。'
+    }
+}
 
 function Restore-RdpRegistryValue {
     param(
@@ -2155,54 +2374,49 @@ function Restore-RdpRegistryValue {
         $currentValue = [int]$current.Value
     }
 
-    if ($snapshotExists) {
-        if ($currentExists -and $currentValue -eq $snapshotValue) {
+    $decision = Get-RdpRegistryRestoreDecision -SnapshotExists $snapshotExists -SnapshotValue $snapshotValue -CurrentExists $currentExists -CurrentValue $currentValue -AppliedValue $AppliedValue
+    switch ($decision.Action) {
+        'AlreadyOriginal' {
             return [pscustomobject]@{
                 Label   = $Label
                 Status  = 'AlreadyOriginal'
-                Message = "当前已是运行前状态（$snapshotValue），无需恢复。"
+                Message = $decision.Message
             }
         }
-    } else {
-        if (-not $currentExists) {
+        'Skipped' {
             return [pscustomobject]@{
                 Label   = $Label
-                Status  = 'AlreadyOriginal'
-                Message = '当前已是运行前状态（值不存在），无需恢复。'
+                Status  = 'Skipped'
+                Message = $decision.Message
             }
         }
-    }
-
-    if ((-not $currentExists) -or $currentValue -ne $AppliedValue) {
-        return [pscustomobject]@{
-            Label   = $Label
-            Status  = 'Skipped'
-            Message = '当前值与快照和本工具最新写入值都不同，可能已被管理员修改；未覆盖。'
+        'RestoreValue' {
+            Set-RdpRegistryDword -Path $Path -Name $Name -Value $snapshotValue
+            $after = Get-RegistryValueInfo -Path $Path -Name $Name
+            if (-not [bool]$after.Exists -or [int]$after.Value -ne $snapshotValue) {
+                throw "$Label 恢复后验证失败。"
+            }
+            return [pscustomobject]@{
+                Label   = $Label
+                Status  = 'Restored'
+                Message = $decision.Message
+            }
         }
-    }
-
-    if ($snapshotExists) {
-        Set-ItemProperty -LiteralPath $Path -Name $Name -Value $snapshotValue -Type DWord -ErrorAction Stop
-        $after = Get-RegistryValueInfo -Path $Path -Name $Name
-        if (-not [bool]$after.Exists -or [int]$after.Value -ne $snapshotValue) {
-            throw "$Label 恢复后验证失败。"
+        'RemoveValue' {
+            Remove-RdpRegistryValue -Path $Path -Name $Name
+            $after = Get-RegistryValueInfo -Path $Path -Name $Name
+            if ([bool]$after.Exists) {
+                throw "$Label 删除后验证失败，值仍然存在。"
+            }
+            return [pscustomobject]@{
+                Label   = $Label
+                Status  = 'Restored'
+                Message = $decision.Message
+            }
         }
-        return [pscustomobject]@{
-            Label   = $Label
-            Status  = 'Restored'
-            Message = "已恢复为运行前的值 $snapshotValue。"
+        default {
+            throw "$Label 的恢复决策无效：$($decision.Action)"
         }
-    }
-
-    Remove-ItemProperty -LiteralPath $Path -Name $Name -ErrorAction Stop
-    $after = Get-RegistryValueInfo -Path $Path -Name $Name
-    if ([bool]$after.Exists) {
-        throw "$Label 删除后验证失败，值仍然存在。"
-    }
-    return [pscustomobject]@{
-        Label   = $Label
-        Status  = 'Restored'
-        Message = '已删除运行前不存在的注册表值。'
     }
 }
 
@@ -2269,42 +2483,58 @@ function Restore-RdpRegistryState {
     return $results.ToArray()
 }
 
-function Restore-TermServiceStartup {
-    param($State)
+function Get-TermServiceRestoreDecision {
+    param(
+        [bool]$StartupTypeChanged,
+        [string]$TargetStartType,
+        [bool]$ServiceExists,
+        [string]$CurrentStartType
+    )
 
-    if (-not [bool]$State.TermService.StartupTypeChanged) {
+    if (-not $StartupTypeChanged) {
         return [pscustomobject]@{
             Status  = 'NoChange'
             Message = 'TermService 启动类型未被本工具修改。'
         }
     }
-
-    $target = [string]$State.TermService.StartupTypeBefore
-    if ($target -notin @('Automatic', 'Manual', 'Disabled')) {
+    if ($TargetStartType -notin @('Automatic', 'Manual', 'Disabled')) {
         return [pscustomobject]@{
             Status  = 'Error'
-            Message = "快照中的 TermService 启动类型无效：$target"
+            Message = "快照中的 TermService 启动类型无效：$TargetStartType"
         }
     }
-
-    $current = Get-TermServiceInfo
-    if (-not $current.Exists) {
+    if (-not $ServiceExists) {
         return [pscustomobject]@{
             Status  = 'Error'
             Message = 'TermService 不存在，无法恢复启动类型。'
         }
     }
-    if ($current.StartType -eq $target) {
+    if ($CurrentStartType -eq $TargetStartType) {
         return [pscustomobject]@{
             Status  = 'AlreadyOriginal'
-            Message = "当前启动类型已是 $target，无需恢复。"
+            Message = "当前启动类型已是 $TargetStartType，无需恢复。"
         }
     }
-    if ($current.StartType -ne 'Manual') {
+    if ($CurrentStartType -ne 'Manual') {
         return [pscustomobject]@{
             Status  = 'Skipped'
-            Message = "当前启动类型为 $($current.StartType)，不是本工具设置的 Manual，可能已被管理员修改；未覆盖。"
+            Message = "当前启动类型为 $CurrentStartType，不是本工具设置的 Manual，可能已被管理员修改；未覆盖。"
         }
+    }
+    return [pscustomobject]@{
+        Status  = 'Restore'
+        Message = "将恢复为 $TargetStartType。"
+    }
+}
+
+function Restore-TermServiceStartup {
+    param($State)
+
+    $target = [string]$State.TermService.StartupTypeBefore
+    $current = Get-TermServiceInfo
+    $decision = Get-TermServiceRestoreDecision -StartupTypeChanged ([bool]$State.TermService.StartupTypeChanged) -TargetStartType $target -ServiceExists ([bool]$current.Exists) -CurrentStartType ([string]$current.StartType)
+    if ($decision.Status -ne 'Restore') {
+        return $decision
     }
 
     Set-Service -Name 'TermService' -StartupType $target -ErrorAction Stop
@@ -2441,7 +2671,7 @@ function Invoke-DisableRdpCore {
     }
 
     try {
-        Set-ItemProperty -LiteralPath $script:TsKey -Name 'fDenyTSConnections' -Value 1 -Type DWord -ErrorAction Stop
+        Set-RdpRegistryDword -Path $script:TsKey -Name 'fDenyTSConnections' -Value 1
         $after = Get-RdpRegistryState
         if (-not [bool]$after.Deny.Exists -or [int]$after.Deny.Value -ne 1) {
             throw '写入 fDenyTSConnections=1 后验证失败。'
@@ -3007,6 +3237,7 @@ function Invoke-DisableAndDelete {
 
 function Show-Help {
     Write-Banner
+    Write-Host ("版本：{0}" -f $script:AppVersion) -ForegroundColor DarkGray
     Write-Host '用法：' -ForegroundColor Cyan
     Write-Host '  RDP-Enable.bat                      开启/维护 RDP、创建或轮换专用账户并显示凭证'
     Write-Host '  RDP-Disable.bat                     关闭新的 RDP 连接，删除受管防火墙规则；保留账户和快照'
@@ -3032,7 +3263,9 @@ function Show-Help {
     Write-Host '  * 不同路由网段、VPN、CGNAT、路由器 NAT、客户端隔离或 ACL 不保证可达；不承诺任意互联网环境下的远程连接。'
     Write-Host '  * 不关闭防火墙、不修改 3389 端口、不降低 NLA/安全层、不修改全局密码策略。'
     Write-Host '  * 独立本地账户 rdp_access，不是 Windows 主账户，也不是 MFA/双因素认证。'
+    Write-Host '  * 受管账户禁止自行修改密码；密码仅由本工具在启用时轮换。'
     Write-Host '  * 密码仅在启用成功后显示一次，不保存、不写日志、不自动复制到剪贴板。'
+    Write-Host '  * 同一时间只允许一个修改类操作运行，避免并发改写账户、防火墙或状态快照。'
     Write-Host '  * 本工具不是公网 RDP 暴露工具；不会修改路由器、UPnP 或端口映射。'
     Write-Host ''
     Write-Host '兼容性：Windows PowerShell 5.1；需要管理员权限；支持中文和空格路径。' -ForegroundColor DarkGray
@@ -3059,42 +3292,59 @@ function Invoke-Main {
     $mode = 'Enable'
     if ($modes.Count -eq 1) { $mode = $modes[0] }
 
-    switch ($mode) {
-        'Enable' {
-            Invoke-EnableRdp
-            return 0
+    $needsLock = $mode -in @('Enable', 'DisableRdp', 'DeleteAccount', 'DisableAndDelete', 'RestoreOriginal')
+    if ($needsLock) {
+        Assert-Administrator
+        Enter-OperationLock
+    }
+
+    try {
+        switch ($mode) {
+            'Enable' {
+                Invoke-EnableRdp
+                return 0
+            }
+            'DisableRdp' {
+                if (Invoke-DisableRdp) { return 0 }
+                return 1
+            }
+            'DeleteAccount' {
+                if (Invoke-DeleteAccount) { return 0 }
+                return 1
+            }
+            'DisableAndDelete' {
+                if (Invoke-DisableAndDelete) { return 0 }
+                return 1
+            }
+            'Status' {
+                Invoke-Status
+                return 0
+            }
+            'RestoreOriginal' {
+                if (Invoke-RestoreOriginal) { return 0 }
+                return 1
+            }
+            default {
+                throw "未知操作模式：$mode"
+            }
         }
-        'DisableRdp' {
-            if (Invoke-DisableRdp) { return 0 }
-            return 1
-        }
-        'DeleteAccount' {
-            if (Invoke-DeleteAccount) { return 0 }
-            return 1
-        }
-        'DisableAndDelete' {
-            if (Invoke-DisableAndDelete) { return 0 }
-            return 1
-        }
-        'Status' {
-            Invoke-Status
-            return 0
-        }
-        'RestoreOriginal' {
-            if (Invoke-RestoreOriginal) { return 0 }
-            return 1
-        }
-        default {
-            throw "未知操作模式：$mode"
+    } finally {
+        if ($needsLock) {
+            Exit-OperationLock
         }
     }
 }
 
-try {
-    $exitCode = Invoke-Main
-    exit $exitCode
-} catch {
-    Write-Failure -Message $_.Exception.Message
-    exit 1
+$script:IsDotSourced = ($MyInvocation.InvocationName -eq '.')
+if (-not $script:IsDotSourced) {
+    try {
+        $exitCode = Invoke-Main
+        exit $exitCode
+    } catch {
+        Write-Failure -Message $_.Exception.Message
+        exit 1
+    } finally {
+        Exit-OperationLock
+    }
 }
 
