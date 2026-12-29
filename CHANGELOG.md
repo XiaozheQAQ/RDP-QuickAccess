@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.3.2
+
+- 修复 Windows PowerShell 5.1 下 `New-LocalUser` 会留下 `UF_PASSWD_NOTREQD`，导致开启 RDP 时误判“账户未要求密码”并回滚新建账户的问题。
+- 创建或轮换受管账户后，通过 ADSI `UserFlags` 清除 `PASSWD_NOTREQD`、设置禁止自行改密和密码不过期；必要时回退到 `net user /passwordreq:yes /passwordchg:no`。
+- 校验“必须使用密码 / 允许自行改密”时优先读取 `UserFlags`，其次 `Win32_UserAccount`，最后才使用 `Get-LocalUser`；`PasswordRequired` 为 `$null` 时不再直接当成未要求密码。
+- `tests/Invoke-Tests.ps1` 在非提升的 Windows 桌面上不再启动默认 `RDP-QuickAccess.bat`，避免 UAC 对话框导致测试挂起；已提升的 Windows CI 仍覆盖该路径。
+
 ## 1.3.1
 
 - 默认入口改为编号交互菜单：直接运行 `RDP-QuickAccess.bat` 后输入数字即可执行开启、状态检查、关闭、删除账户、关闭并删除、恢复、帮助或退出。

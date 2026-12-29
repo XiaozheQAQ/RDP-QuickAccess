@@ -17,7 +17,7 @@
 .NOTES
     需要 Windows PowerShell 5.1 和管理员权限。
     不支持 Windows 家庭版（Home）以及 Windows Server。
-    当前版本：1.3.1
+    当前版本：1.3.2
 #>
 [CmdletBinding()]
 param(
@@ -45,7 +45,7 @@ try {
 }
 
 $script:AppTitle            = 'RDP QUICK ACCESS'
-$script:AppVersion          = '1.3.1'
+$script:AppVersion          = '1.3.2'
 $script:AccountName         = 'rdp_access'
 $script:OperationMutexName  = 'Global\RDP-QuickAccess-Instance'
 $script:OperationMutex      = $null
@@ -936,6 +936,205 @@ function Get-SidString {
     return [string]$SidObject
 }
 
+# SAM / ADSI UserFlags bits used by local accounts.
+$script:UfPasswdNotReqd     = 0x0020
+$script:UfPasswdCantChange  = 0x0040
+$script:UfDontExpirePasswd  = 0x10000
+
+function ConvertTo-NullableBool {
+    param($Value)
+    if ($null -eq $Value) { return $null }
+    if ($Value -is [bool]) { return [bool]$Value }
+    $text = [string]$Value
+    if ([string]::IsNullOrWhiteSpace($text)) { return $null }
+    if ($text -eq 'True' -or $text -eq 'true' -or $text -eq '1') { return $true }
+    if ($text -eq 'False' -or $text -eq 'false' -or $text -eq '0') { return $false }
+    return [bool]$Value
+}
+
+function ConvertFrom-LocalAccountUserFlags {
+    param($UserFlags)
+    if ($null -eq $UserFlags) { return $null }
+    $flags = [int]$UserFlags
+    return [pscustomobject]@{
+        UserFlags              = $flags
+        PasswordRequired       = (($flags -band $script:UfPasswdNotReqd) -eq 0)
+        UserMayChangePassword  = (($flags -band $script:UfPasswdCantChange) -eq 0)
+        PasswordNeverExpires   = (($flags -band $script:UfDontExpirePasswd) -ne 0)
+    }
+}
+
+function Resolve-LocalAccountPasswordPolicy {
+    param(
+        $LocalUserPasswordRequired = $null,
+        $LocalUserMayChangePassword = $null,
+        $Win32PasswordRequired = $null,
+        $Win32PasswordChangeable = $null,
+        $UserFlags = $null
+    )
+
+    # Windows PowerShell 5.1 Get-LocalUser does expose PasswordRequired, but
+    # New-LocalUser leaves UF_PASSWD_NOTREQD set, so the property is False even
+    # after a password is assigned. Prefer SAM UserFlags, then Win32_UserAccount,
+    # and only then LocalUser. A missing/null LocalUser value is not treated as
+    # "password not required" unless every other source is also unavailable.
+    $fromFlags = ConvertFrom-LocalAccountUserFlags -UserFlags $UserFlags
+    $passwordRequired = $null
+    $userMayChangePassword = $null
+    $source = 'none'
+
+    if ($null -ne $fromFlags) {
+        $passwordRequired = [bool]$fromFlags.PasswordRequired
+        $userMayChangePassword = [bool]$fromFlags.UserMayChangePassword
+        $source = 'UserFlags'
+    } else {
+        $win32Required = ConvertTo-NullableBool -Value $Win32PasswordRequired
+        $win32Changeable = ConvertTo-NullableBool -Value $Win32PasswordChangeable
+        if ($null -ne $win32Required) {
+            $passwordRequired = [bool]$win32Required
+            $source = 'Win32_UserAccount'
+        }
+        if ($null -ne $win32Changeable) {
+            $userMayChangePassword = [bool]$win32Changeable
+            if ($source -eq 'none') { $source = 'Win32_UserAccount' }
+        }
+    }
+
+    if ($null -eq $passwordRequired) {
+        $localRequired = ConvertTo-NullableBool -Value $LocalUserPasswordRequired
+        if ($null -ne $localRequired) {
+            $passwordRequired = [bool]$localRequired
+            if ($source -eq 'none') { $source = 'LocalUser' }
+        }
+    }
+    if ($null -eq $userMayChangePassword) {
+        $localMayChange = ConvertTo-NullableBool -Value $LocalUserMayChangePassword
+        if ($null -ne $localMayChange) {
+            $userMayChangePassword = [bool]$localMayChange
+            if ($source -eq 'none') { $source = 'LocalUser' }
+        }
+    }
+
+    if ($null -eq $passwordRequired) { $passwordRequired = $false }
+    if ($null -eq $userMayChangePassword) { $userMayChangePassword = $true }
+
+    return [pscustomobject]@{
+        PasswordRequired      = [bool]$passwordRequired
+        UserMayChangePassword = [bool]$userMayChangePassword
+        Source                = $source
+        UserFlags             = $(if ($null -ne $fromFlags) { $fromFlags.UserFlags } else { $null })
+    }
+}
+
+function Get-LocalAccountDirectoryEntry {
+    param([Parameter(Mandatory = $true)][string]$Name)
+    $computer = [string]$env:COMPUTERNAME
+    if ([string]::IsNullOrWhiteSpace($computer)) { $computer = '.' }
+    $path = 'WinNT://{0}/{1},user' -f $computer, $Name
+    return New-Object -TypeName System.DirectoryServices.DirectoryEntry -ArgumentList $path
+}
+
+function Get-LocalAccountUserFlags {
+    param([Parameter(Mandatory = $true)][string]$Name)
+    try {
+        $entry = Get-LocalAccountDirectoryEntry -Name $Name
+        try {
+            if ($null -eq $entry.Properties -or -not $entry.Properties.Contains('UserFlags')) {
+                return $null
+            }
+            $raw = $entry.Properties['UserFlags'].Value
+            if ($null -eq $raw) { return $null }
+            return [int]$raw
+        } finally {
+            if ($null -ne $entry) { $entry.Dispose() }
+        }
+    } catch {
+        return $null
+    }
+}
+
+function Get-Win32LocalUserAccount {
+    param([Parameter(Mandatory = $true)][string]$Name)
+    $escaped = $Name.Replace("'", "''")
+    $filter = "LocalAccount=True AND Name='$escaped'"
+    try {
+        $account = Get-CimInstance -ClassName Win32_UserAccount -Filter $filter -ErrorAction Stop |
+            Select-Object -First 1
+        if ($null -ne $account) { return $account }
+    } catch {
+        # CIM 在部分环境不可用时回退到 WMI。
+    }
+    try {
+        return Get-WmiObject -Class Win32_UserAccount -Filter $filter -ErrorAction Stop |
+            Select-Object -First 1
+    } catch {
+        return $null
+    }
+}
+
+function Set-LocalAccountUserFlags {
+    param(
+        [Parameter(Mandatory = $true)][string]$Name,
+        [Parameter(Mandatory = $true)][int]$UserFlags
+    )
+    $entry = Get-LocalAccountDirectoryEntry -Name $Name
+    try {
+        $entry.Properties['UserFlags'].Value = $UserFlags
+        $entry.CommitChanges()
+    } finally {
+        if ($null -ne $entry) { $entry.Dispose() }
+    }
+}
+
+function Invoke-NetUserPasswordPolicy {
+    param([Parameter(Mandatory = $true)][string]$Name)
+    $netExe = 'net.exe'
+    if (-not [string]::IsNullOrWhiteSpace($env:SystemRoot)) {
+        $candidate = Join-Path -Path $env:SystemRoot -ChildPath 'System32\net.exe'
+        if (Test-Path -LiteralPath $candidate) { $netExe = $candidate }
+    }
+    $output = & $netExe user $Name '/passwordreq:yes' '/passwordchg:no' 2>&1 | Out-String
+    if ($LASTEXITCODE -ne 0) {
+        throw ("无法通过 net user 设置账户密码策略（退出码 {0}）：{1}" -f $LASTEXITCODE, $output.Trim())
+    }
+}
+
+function Test-RdpAccountPasswordPolicyApplied {
+    param($AccountInfo)
+    if ($null -eq $AccountInfo -or -not $AccountInfo.Exists) { return $false }
+    if (-not $AccountInfo.PasswordRequired) { return $false }
+    if ($AccountInfo.UserMayChangePassword) { return $false }
+    return $true
+}
+
+function Set-RdpAccountPasswordPolicy {
+    param([string]$Name = $script:AccountName)
+
+    $flags = Get-LocalAccountUserFlags -Name $Name
+    if ($null -ne $flags) {
+        $updated = [int]$flags
+        $updated = $updated -band (-bnot $script:UfPasswdNotReqd)
+        $updated = $updated -bor $script:UfPasswdCantChange
+        $updated = $updated -bor $script:UfDontExpirePasswd
+        try {
+            Set-LocalAccountUserFlags -Name $Name -UserFlags $updated
+        } catch {
+            Write-Warn ("通过 ADSI 写入账户 UserFlags 失败，将改用 net user：$($_.Exception.Message)")
+        }
+    }
+
+    $current = Get-RdpAccountInfo
+    if (Test-RdpAccountPasswordPolicyApplied -AccountInfo $current) {
+        return
+    }
+
+    Invoke-NetUserPasswordPolicy -Name $Name
+    $current = Get-RdpAccountInfo
+    if (-not (Test-RdpAccountPasswordPolicyApplied -AccountInfo $current)) {
+        throw "账户 $Name 未能设置为必须使用密码且禁止自行修改密码。"
+    }
+}
+
 function Get-RdpAccountInfo {
     $user = Get-LocalUser -Name $script:AccountName -ErrorAction SilentlyContinue
     if ($null -eq $user) {
@@ -951,6 +1150,8 @@ function Get-RdpAccountInfo {
             PasswordExpires       = $null
             PasswordRequired      = $false
             UserMayChangePassword = $false
+            PasswordPolicySource  = 'none'
+            UserFlags             = $null
         }
     }
 
@@ -969,6 +1170,16 @@ function Get-RdpAccountInfo {
     }
 
     $description = [string]$user.Description
+    $userFlags = Get-LocalAccountUserFlags -Name ([string]$user.Name)
+    $win32 = Get-Win32LocalUserAccount -Name ([string]$user.Name)
+    $win32Required = $null
+    $win32Changeable = $null
+    if ($null -ne $win32) {
+        $win32Required = $win32.PasswordRequired
+        $win32Changeable = $win32.PasswordChangeable
+    }
+    $policy = Resolve-LocalAccountPasswordPolicy -LocalUserPasswordRequired $user.PasswordRequired -LocalUserMayChangePassword $user.UserMayChangePassword -Win32PasswordRequired $win32Required -Win32PasswordChangeable $win32Changeable -UserFlags $userFlags
+
     return [pscustomobject]@{
         Exists                = $true
         Name                  = [string]$user.Name
@@ -979,8 +1190,10 @@ function Get-RdpAccountInfo {
         InAdministrators      = $inAdmins
         DescriptionMatches    = ($description -ceq $script:ManagedDescription)
         PasswordExpires       = $user.PasswordExpires
-        PasswordRequired      = [bool]$user.PasswordRequired
-        UserMayChangePassword = [bool]$user.UserMayChangePassword
+        PasswordRequired      = [bool]$policy.PasswordRequired
+        UserMayChangePassword = [bool]$policy.UserMayChangePassword
+        PasswordPolicySource  = [string]$policy.Source
+        UserFlags             = $policy.UserFlags
     }
 }
 
@@ -1114,6 +1327,9 @@ function Initialize-RdpAccount {
         }
 
         Set-LocalUser -Name $script:AccountName -PasswordNeverExpires $true -AccountNeverExpires -UserMayChangePassword $false -ErrorAction Stop
+        # New-LocalUser / Set-LocalUser cannot clear UF_PASSWD_NOTREQD. Windows
+        # PowerShell 5.1 then reports PasswordRequired=False and Enable rolls back.
+        Set-RdpAccountPasswordPolicy -Name $script:AccountName
 
         if (-not (Get-RdpAccountInfo).InRdpGroup) {
             Add-LocalGroupMember -SID $script:RdpGroupSid -Member $script:AccountName -Confirm:$false -ErrorAction Stop

@@ -47,7 +47,7 @@ Assert-True -Condition ($testBytes.Length -ge 3 -and $testBytes[0] -eq 0xEF -and
 
 . $scriptPath
 
-Assert-Equal -Expected '1.3.1' -Actual $script:AppVersion -Name 'App version is 1.3.1'
+Assert-Equal -Expected '1.3.2' -Actual $script:AppVersion -Name 'App version is 1.3.2'
 Assert-True -Condition ([bool](Get-Command Get-InteractiveMenuItems -ErrorAction SilentlyContinue)) -Name 'Get-InteractiveMenuItems is defined'
 Assert-True -Condition ([bool](Get-Command Resolve-InteractiveMenuChoice -ErrorAction SilentlyContinue)) -Name 'Resolve-InteractiveMenuChoice is defined'
 Assert-True -Condition ([bool](Get-Command Invoke-InteractiveMenu -ErrorAction SilentlyContinue)) -Name 'Invoke-InteractiveMenu is defined'
@@ -123,7 +123,7 @@ Assert-True -Condition $tooShort -Name 'Passwords shorter than 24 are rejected'
 
 $hostExe = [System.Diagnostics.Process]::GetCurrentProcess().MainModule.FileName
 $helpOutput = & $hostExe -NoProfile -File $scriptPath -Help 2>&1 | Out-String
-Assert-True -Condition ($helpOutput -match '1\.3\.1') -Name 'Help output includes version 1.3.1'
+Assert-True -Condition ($helpOutput -match '1\.3\.2') -Name 'Help output includes version 1.3.2'
 Assert-True -Condition ($helpOutput -match 'RDP-Restore-Original\.bat') -Name 'Help output documents restore entry point'
 Assert-True -Condition ($helpOutput -match 'scripts\\RDP-Enable\.bat') -Name 'Help output documents scripts folder launchers'
 Assert-True -Condition ($helpOutput -match '编号交互菜单') -Name 'Help output documents the numbered interactive menu'
@@ -174,8 +174,61 @@ Assert-True -Condition ($source -match 'Global\\RDP-QuickAccess-Instance') -Name
 Assert-True -Condition ($source -match 'UserMayChangePassword \$false') -Name 'Managed account cannot change its own password'
 Assert-True -Condition ($source -match 'UserMayNotChangePassword') -Name 'New-LocalUser uses the PowerShell 5.1 UserMayNotChangePassword switch'
 Assert-True -Condition ($source -notmatch 'New-LocalUser[^\r\n]*UserMayChangePassword') -Name 'New-LocalUser does not use the unsupported UserMayChangePassword parameter'
+Assert-True -Condition ($source -match 'Set-RdpAccountPasswordPolicy') -Name 'Enable path applies an explicit password-required policy after LocalUser cmdlets'
+Assert-True -Condition ($source -match '/passwordreq:yes') -Name 'Password-required policy can be applied with net user /passwordreq:yes'
+Assert-True -Condition ($source -match 'UfPasswdNotReqd') -Name 'Password-required checks inspect the SAM UF_PASSWD_NOTREQD flag'
+Assert-True -Condition ($source -match 'Win32_UserAccount') -Name 'Password-required checks can fall back to Win32_UserAccount'
 Assert-True -Condition ($source -match 'OrdinalIgnoreCase') -Name 'Session account matching is case-insensitive'
 Assert-True -Condition ($source -match '状态文件是重解析点，拒绝读取') -Name 'State file reparse points are rejected on read'
+
+Assert-True -Condition ([bool](Get-Command ConvertFrom-LocalAccountUserFlags -ErrorAction SilentlyContinue)) -Name 'ConvertFrom-LocalAccountUserFlags is defined'
+Assert-True -Condition ([bool](Get-Command Resolve-LocalAccountPasswordPolicy -ErrorAction SilentlyContinue)) -Name 'Resolve-LocalAccountPasswordPolicy is defined'
+Assert-True -Condition ([bool](Get-Command Set-RdpAccountPasswordPolicy -ErrorAction SilentlyContinue)) -Name 'Set-RdpAccountPasswordPolicy is defined'
+
+# UF_NORMAL_ACCOUNT (0x200) with password required and user allowed to change password.
+$decoded = ConvertFrom-LocalAccountUserFlags -UserFlags 0x0200
+Assert-True -Condition ([bool]$decoded.PasswordRequired) -Name 'UserFlags 0x200 means a password is required'
+Assert-True -Condition ([bool]$decoded.UserMayChangePassword) -Name 'UserFlags 0x200 still allows the user to change the password'
+Assert-True -Condition (-not [bool]$decoded.PasswordNeverExpires) -Name 'UserFlags 0x200 does not mark the password as never-expiring'
+
+# New-LocalUser on Windows PowerShell 5.1 leaves UF_PASSWD_NOTREQD (0x20) set.
+$decoded = ConvertFrom-LocalAccountUserFlags -UserFlags 0x0220
+Assert-True -Condition (-not [bool]$decoded.PasswordRequired) -Name 'UserFlags with UF_PASSWD_NOTREQD means a password is not required'
+$decoded = ConvertFrom-LocalAccountUserFlags -UserFlags (0x0200 -bor 0x0040 -bor 0x10000)
+Assert-True -Condition ([bool]$decoded.PasswordRequired) -Name 'Managed-account UserFlags require a password'
+Assert-True -Condition (-not [bool]$decoded.UserMayChangePassword) -Name 'Managed-account UserFlags block password changes'
+Assert-True -Condition ([bool]$decoded.PasswordNeverExpires) -Name 'Managed-account UserFlags mark the password as never-expiring'
+Assert-True -Condition ($null -eq (ConvertFrom-LocalAccountUserFlags -UserFlags $null)) -Name 'Missing UserFlags decode to null'
+
+# Reproduce the live 1.3.1 failure: LocalUser.PasswordRequired is False after New-LocalUser.
+$policy = Resolve-LocalAccountPasswordPolicy -LocalUserPasswordRequired $false -LocalUserMayChangePassword $false -UserFlags 0x0220
+Assert-True -Condition (-not [bool]$policy.PasswordRequired) -Name 'New-LocalUser leftover UF_PASSWD_NOTREQD is treated as password not required'
+Assert-Equal -Expected 'UserFlags' -Actual $policy.Source -Name 'Password policy prefers UserFlags over LocalUser'
+
+# After clearing UF_PASSWD_NOTREQD, verification must succeed even if a stale LocalUser value is False.
+$policy = Resolve-LocalAccountPasswordPolicy -LocalUserPasswordRequired $false -LocalUserMayChangePassword $true -UserFlags (0x0200 -bor 0x0040 -bor 0x10000)
+Assert-True -Condition ([bool]$policy.PasswordRequired) -Name 'Cleared UF_PASSWD_NOTREQD is treated as password required even if LocalUser is stale'
+Assert-True -Condition (-not [bool]$policy.UserMayChangePassword) -Name 'UF_PASSWD_CANT_CHANGE wins over a stale LocalUser UserMayChangePassword value'
+
+# PowerShell 5.1 LocalUser.PasswordRequired can be $null; that must not be coerced to False when Win32 is available.
+$policy = Resolve-LocalAccountPasswordPolicy -LocalUserPasswordRequired $null -LocalUserMayChangePassword $null -Win32PasswordRequired $true -Win32PasswordChangeable $false
+Assert-True -Condition ([bool]$policy.PasswordRequired) -Name 'Null LocalUser.PasswordRequired falls back to Win32_UserAccount.PasswordRequired'
+Assert-True -Condition (-not [bool]$policy.UserMayChangePassword) -Name 'Null LocalUser.UserMayChangePassword falls back to Win32_UserAccount.PasswordChangeable'
+Assert-Equal -Expected 'Win32_UserAccount' -Actual $policy.Source -Name 'Password policy uses Win32_UserAccount when UserFlags are unavailable'
+
+$policy = Resolve-LocalAccountPasswordPolicy -LocalUserPasswordRequired $true -LocalUserMayChangePassword $false
+Assert-True -Condition ([bool]$policy.PasswordRequired) -Name 'LocalUser.PasswordRequired is used when UserFlags and Win32 are unavailable'
+Assert-True -Condition (-not [bool]$policy.UserMayChangePassword) -Name 'LocalUser.UserMayChangePassword is used when UserFlags and Win32 are unavailable'
+Assert-Equal -Expected 'LocalUser' -Actual $policy.Source -Name 'Password policy falls back to LocalUser as a last resort'
+
+$policy = Resolve-LocalAccountPasswordPolicy -LocalUserPasswordRequired $null -LocalUserMayChangePassword $null
+Assert-True -Condition (-not [bool]$policy.PasswordRequired) -Name 'Unknown password-required state fails closed'
+Assert-True -Condition ([bool]$policy.UserMayChangePassword) -Name 'Unknown password-change state fails closed'
+Assert-Equal -Expected 'none' -Actual $policy.Source -Name 'Unknown password policy reports source none'
+
+Assert-True -Condition ($null -eq (ConvertTo-NullableBool -Value $null)) -Name 'ConvertTo-NullableBool keeps null instead of coercing to false'
+Assert-True -Condition ([bool](ConvertTo-NullableBool -Value $true)) -Name 'ConvertTo-NullableBool preserves true'
+Assert-True -Condition (-not [bool](ConvertTo-NullableBool -Value $false)) -Name 'ConvertTo-NullableBool preserves false'
 
 & $hostExe -NoProfile -File $scriptPath -Help | Out-Null
 Assert-Equal -Expected 0 -Actual $LASTEXITCODE -Name 'Help exits with code 0'
@@ -455,6 +508,21 @@ Remove-Item -LiteralPath $defaultOutFile, $defaultErrFile, $defaultInFile -Force
 Assert-True -Condition ($defaultProc.ExitCode -ne 0) -Name 'Default invocation does not silently enable RDP'
 Assert-True -Condition ($defaultMenuOutput -match '交互菜单需要可输入的控制台|需要管理员权限|无法读取菜单输入') -Name 'Default invocation reports that the interactive menu cannot start unattended'
 
+function Test-CurrentProcessElevated {
+    if ($env:OS -ne 'Windows_NT') { return $false }
+    try {
+        $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+        $principal = New-Object -TypeName Security.Principal.WindowsPrincipal -ArgumentList $identity
+        return [bool]$principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+    } catch {
+        return $false
+    }
+}
+
+$testSource = [System.IO.File]::ReadAllText($PSCommandPath)
+Assert-True -Condition ($testSource -match 'Test-CurrentProcessElevated') -Name 'Windows BAT runtime tests check whether the test runner is elevated'
+Assert-True -Condition ($testSource -match 'skip default RDP-QuickAccess.bat menu launch') -Name 'Non-elevated Windows test runs skip the default BAT menu launch that would trigger UAC'
+
 if ($env:OS -eq 'Windows_NT') {
     $env:RDPQA_NOPAUSE = '1'
     $helpBat = Join-Path $root 'RDP-QuickAccess.bat'
@@ -465,13 +533,22 @@ if ($env:OS -eq 'Windows_NT') {
     $tooManyProc = Start-Process -FilePath $env:ComSpec -ArgumentList @('/c', ('"{0}" -Status -Help' -f $helpBat)) -Wait -PassThru -NoNewWindow
     Assert-Equal -Expected 2 -Actual $tooManyProc.ExitCode -Name 'RDP-QuickAccess.bat rejects too many arguments with exit 2'
 
-    $menuOutFile = Join-Path -Path ([System.IO.Path]::GetTempPath()) -ChildPath ('rdpqa-bat-menu-' + [guid]::NewGuid().ToString('N') + '.txt')
-    $menuErrFile = $menuOutFile + '.err'
-    $menuInFile = $menuOutFile + '.in'
-    [System.IO.File]::WriteAllText($menuInFile, '')
-    $menuProc = Start-Process -FilePath $env:ComSpec -ArgumentList @('/c', ('"{0}"' -f $helpBat)) -Wait -PassThru -NoNewWindow -RedirectStandardInput $menuInFile -RedirectStandardOutput $menuOutFile -RedirectStandardError $menuErrFile
-    Remove-Item -LiteralPath $menuOutFile, $menuErrFile, $menuInFile -Force -ErrorAction SilentlyContinue
-    Assert-True -Condition ($menuProc.ExitCode -ne 0) -Name 'Unelevated or unattended RDP-QuickAccess.bat default menu does not succeed silently'
+    $isElevated = Test-CurrentProcessElevated
+    if ($isElevated) {
+        $menuOutFile = Join-Path -Path ([System.IO.Path]::GetTempPath()) -ChildPath ('rdpqa-bat-menu-' + [guid]::NewGuid().ToString('N') + '.txt')
+        $menuErrFile = $menuOutFile + '.err'
+        $menuInFile = $menuOutFile + '.in'
+        [System.IO.File]::WriteAllText($menuInFile, '')
+        $menuProc = Start-Process -FilePath $env:ComSpec -ArgumentList @('/c', ('"{0}"' -f $helpBat)) -Wait -PassThru -NoNewWindow -RedirectStandardInput $menuInFile -RedirectStandardOutput $menuOutFile -RedirectStandardError $menuErrFile
+        Remove-Item -LiteralPath $menuOutFile, $menuErrFile, $menuInFile -Force -ErrorAction SilentlyContinue
+        Assert-True -Condition ($menuProc.ExitCode -ne 0) -Name 'Unelevated or unattended RDP-QuickAccess.bat default menu does not succeed silently'
+    } else {
+        # Default RDP-QuickAccess.bat requests UAC via Start-Process -Verb RunAs -Wait.
+        # Launching it from a non-elevated desktop would block this suite on the consent dialog.
+        Assert-True -Condition ($legacyBat -match 'Verb RunAs') -Name 'Default RDP-QuickAccess.bat still requests elevation when the caller is not admin'
+        Assert-True -Condition (-not $isElevated) -Name 'Non-elevated Windows test runner will skip default RDP-QuickAccess.bat menu launch to avoid UAC'
+        Write-Host '[SKIP] Non-elevated session: skip default RDP-QuickAccess.bat menu launch to avoid an interactive UAC prompt' -ForegroundColor Yellow
+    }
 }
 
 Write-Host ''
