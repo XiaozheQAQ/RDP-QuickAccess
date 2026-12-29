@@ -4,10 +4,11 @@ chcp 65001 >nul 2>&1
 title RDP Quick Access - Status
 
 set "SCRIPT_DIR=%~dp0"
-set "PS_SCRIPT=%SCRIPT_DIR%RDP-QuickAccess.ps1"
+for %%I in ("%SCRIPT_DIR%..") do set "ROOT_DIR=%%~fI"
+set "PS_SCRIPT=%ROOT_DIR%\RDP-QuickAccess.ps1"
 
 if not exist "%PS_SCRIPT%" (
-    echo [ERROR] RDP-QuickAccess.ps1 was not found next to this file.
+    echo [ERROR] RDP-QuickAccess.ps1 was not found in the parent directory.
     echo Expected path: "%PS_SCRIPT%"
     echo.
     if not "%RDPQA_NOPAUSE%"=="1" pause

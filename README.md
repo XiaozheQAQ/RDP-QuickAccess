@@ -2,7 +2,7 @@
 
 Windows 10/11 局域网 RDP 一键配置、状态检查和生命周期管理工具。
 
-当前代码基线：**1.3**（含并发操作锁、提权退出码回传、受管账户密码策略加固、状态快照兼容检查，以及 Linux/Windows 自动验证）。
+当前代码基线：**1.3.1**（含编号交互菜单、`scripts/` 单次入口、并发操作锁、提权退出码回传、受管账户密码策略加固、状态快照兼容检查，以及 Linux/Windows 自动验证）。
 
 - 发布下载：<https://github.com/XiaozheQAQ/Enable-RDP/releases>
 - 变更记录：[CHANGELOG.md](CHANGELOG.md)
@@ -20,7 +20,8 @@ Windows 10/11 局域网 RDP 一键配置、状态检查和生命周期管理工�
 - 单独删除受管账户；有活动会话时拒绝删除，不强制注销。
 - 只读状态检查。
 - 按快照完整恢复运行前配置。
-- 多入口 BAT，所有业务逻辑仍集中在 `RDP-QuickAccess.ps1`。
+- 默认编号交互菜单：运行 `RDP-QuickAccess.bat` 后输入数字执行对应操作，无需逐个点击 BAT。
+- `scripts/` 中保留单次操作 BAT，所有业务逻辑仍集中在 `RDP-QuickAccess.ps1`。
 - 同一时间只允许一个修改类操作实例，避免并发改写账户、防火墙或状态快照。只读 `-Status` / `-Help` 不占用该锁。
 
 ## 系统要求
@@ -34,29 +35,54 @@ Windows 10/11 局域网 RDP 一键配置、状态检查和生命周期管理工�
 ## 快速开始
 
 1. 下载并解压 Release 中的 ZIP，或获取完整源码目录。
-2. 保持所有 BAT 与 `RDP-QuickAccess.ps1` 在同一目录。
-3. 双击 `RDP-Enable.bat`，在 UAC 提示中允许管理员权限。
-4. 记录窗口显示的连接地址、账户和一次性密码。
+2. 保持 `RDP-QuickAccess.bat`、`RDP-QuickAccess.ps1` 和 `scripts/` 在同一目录结构中。
+3. 双击 `RDP-QuickAccess.bat`，在 UAC 提示中允许管理员权限。
+4. 在编号菜单中输入 `1` 开启 RDP，并记录窗口显示的连接地址、账户和一次性密码。
+5. 操作完成后会返回菜单，可继续输入其他数字；输入 `8` 退出。
 
-所有 BAT 都会自动请求管理员权限，使用自身目录定位 PS1，支持中文和空格路径。提权后的窗口会等待实际操作结束，并把退出码返回给调用方。
+所有 BAT 都会自动请求管理员权限（`RDP-QuickAccess.bat -Help` 除外）。根目录入口使用自身目录定位 PS1；`scripts/` 中的 BAT 使用父目录定位 PS1。两者都支持中文和空格路径。提权后的窗口会等待实际操作结束，并把退出码返回给调用方。交互菜单只需提权一次，同一会话中可连续执行多项操作。
 
 ## 入口与参数
 
-| BAT | PowerShell 参数 | 用途 |
+直接运行 `RDP-QuickAccess.bat`（无参数）会打开编号交互菜单：
+
+| 数字 | 操作 |
+|---|---|
+| `1` | 开启 RDP |
+| `2` | 检查状态 |
+| `3` | 关闭 RDP |
+| `4` | 删除受管账户 |
+| `5` | 关闭并删除 |
+| `6` | 恢复原始快照 |
+| `7` | 帮助 |
+| `8` | 退出 |
+
+修改类操作会先要求输入 `y` 确认。无效数字会提示并返回菜单。
+
+仍可使用显式参数直接调用，便于自动化：
+
+| 入口 | PowerShell 参数 | 用途 |
 |---|---|---|
-| `RDP-Enable.bat` | `-Enable` | 开启/维护 RDP，创建或轮换账户，显示凭证 |
-| `RDP-Disable.bat` | `-DisableRdp` | 关闭新的 RDP 连接，删除受管规则，保留账户和快照 |
-| `RDP-Delete-Account.bat` | `-DeleteAccount` | 只删除受管账户 |
-| `RDP-Disable-And-Delete.bat` | `-DisableAndDelete` | 关闭 RDP、删除规则，并在无活动会话时删除账户 |
-| `RDP-Status.bat` | `-Status` | 只读检查 |
-| `RDP-Restore-Original.bat` | `-RestoreOriginal` | 完整恢复运行前快照 |
-| `RDP-QuickAccess.bat` | 默认 / `-Status` / `-Disable` / `-Help` | 向后兼容入口 |
+| `RDP-QuickAccess.bat` | 默认 / `-Menu` | 打开编号交互菜单 |
+| `RDP-QuickAccess.bat -Enable` | `-Enable` | 开启/维护 RDP，创建或轮换账户，显示凭证 |
+| `RDP-QuickAccess.bat -DisableRdp` | `-DisableRdp` | 关闭新的 RDP 连接，删除受管规则，保留账户和快照 |
+| `RDP-QuickAccess.bat -DeleteAccount` | `-DeleteAccount` | 只删除受管账户 |
+| `RDP-QuickAccess.bat -DisableAndDelete` | `-DisableAndDelete` | 关闭 RDP、删除规则，并在无活动会话时删除账户 |
+| `RDP-QuickAccess.bat -Status` | `-Status` | 只读检查 |
+| `RDP-QuickAccess.bat -RestoreOriginal` | `-RestoreOriginal` | 完整恢复运行前快照 |
+| `RDP-QuickAccess.bat -Help` | `-Help` | 显示帮助，不需要管理员权限 |
+| `scripts\RDP-Enable.bat` | `-Enable` | 单次开启入口 |
+| `scripts\RDP-Disable.bat` | `-DisableRdp` | 单次关闭入口 |
+| `scripts\RDP-Delete-Account.bat` | `-DeleteAccount` | 单次删除账户 |
+| `scripts\RDP-Disable-And-Delete.bat` | `-DisableAndDelete` | 单次关闭并删除 |
+| `scripts\RDP-Status.bat` | `-Status` | 单次只读检查 |
+| `scripts\RDP-Restore-Original.bat` | `-RestoreOriginal` | 单次完整恢复 |
 
 说明：
 
-- 直接运行 `RDP-QuickAccess.bat` 等同于开启。
+- 直接运行 `RDP-QuickAccess.bat` 打开交互菜单，不再默认执行开启。
 - 旧版 `RDP-QuickAccess.bat -Disable` 是 `-RestoreOriginal` 的兼容别名，仍然执行完整恢复。
-- 新的关闭命令是 `RDP-Disable.bat`，它只关闭新的 RDP 接入，不删除账户。
+- 关闭 RDP 只禁止新的接入，不删除账户。
 - 多个操作参数同时使用会被拒绝。
 
 ## 操作语义
@@ -133,7 +159,7 @@ Windows 10/11 局域网 RDP 一键配置、状态检查和生命周期管理工�
 - 删除账户前检查 `quser`、登录会话和进程所属用户。
 - 存在活动/断开未注销会话时拒绝删除，不强制注销、不结束用户进程。
 - 不删除 `C:\Users\rdp_access` 或任何个人文件。
-- 账户生命周期由独立 BAT 显式控制；关闭窗口不会删除账户。
+- 账户生命周期由菜单选项或 `scripts/` 中的独立 BAT 显式控制；关闭窗口不会删除账户。
 
 ## 状态快照
 
@@ -198,16 +224,16 @@ BAT 会等待提权后的实际操作结束，并把 PowerShell 的退出码返�
 
 ```text
 RDP-QuickAccess.ps1                 核心 PowerShell 实现
-RDP-QuickAccess.bat                 向后兼容入口
-RDP-Enable.bat                      开启
-RDP-Disable.bat                     关闭新的 RDP 接入
-RDP-Delete-Account.bat              只删除账户
-RDP-Disable-And-Delete.bat          关闭并删除
-RDP-Status.bat                      只读状态
-RDP-Restore-Original.bat            完整恢复
+RDP-QuickAccess.bat                 默认编号交互菜单和显式参数入口
+scripts/RDP-Enable.bat              单次开启
+scripts/RDP-Disable.bat             单次关闭新的 RDP 接入
+scripts/RDP-Delete-Account.bat      单次删除账户
+scripts/RDP-Disable-And-Delete.bat  单次关闭并删除
+scripts/RDP-Status.bat              单次只读状态
+scripts/RDP-Restore-Original.bat    单次完整恢复
 RDP-QuickAccess-1.2-Lifecycle-Audit.md  生命周期审计报告
 CHANGELOG.md                        版本变更记录
-tests/Invoke-Tests.ps1              语法、纯函数、快照兼容和入口脚本检查
+tests/Invoke-Tests.ps1              语法、纯函数、菜单分发、快照兼容和入口脚本检查
 ```
 
 本地可运行：

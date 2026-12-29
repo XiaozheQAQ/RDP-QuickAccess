@@ -10,13 +10,14 @@
       * 创建仅允许 LocalSubnet、Domain/Private/Public 的 TCP 3389 防火墙规则；
       * 自动发现 RFC1918 内网 IPv4 地址；
       * 支持 -Status 只读检查、-DisableRdp 关闭接入，以及 -RestoreOriginal / -Disable 完整恢复；
+      * 无参数或 -Menu 时进入编号交互菜单，一次提权后可连续执行多项操作；
       * 支持 Public/Private/Domain 网络配置文件；LocalSubnet 不等于只有你的设备；
       * 不保存明文密码，不自动复制密码。
 
 .NOTES
     需要 Windows PowerShell 5.1 和管理员权限。
     不支持 Windows 家庭版（Home）以及 Windows Server。
-    当前版本：1.3
+    当前版本：1.3.1
 #>
 [CmdletBinding()]
 param(
@@ -27,6 +28,7 @@ param(
     [switch]$Status,
     [Alias('Disable')]
     [switch]$RestoreOriginal,
+    [switch]$Menu,
     [Alias('h')]
     [switch]$Help
 )
@@ -43,7 +45,7 @@ try {
 }
 
 $script:AppTitle            = 'RDP QUICK ACCESS'
-$script:AppVersion          = '1.3'
+$script:AppVersion          = '1.3.1'
 $script:AccountName         = 'rdp_access'
 $script:OperationMutexName  = 'Global\RDP-QuickAccess-Instance'
 $script:OperationMutex      = $null
@@ -143,7 +145,7 @@ function Write-Failure {
     Write-Host ''
     Write-Host '没有输出虚假的成功状态。请根据以上原因处理后重新运行。' -ForegroundColor Yellow
     Write-Host '如果失败发生在创建账户之后，重新运行会轮换密码并重新显示凭证。' -ForegroundColor Yellow
-    Write-Host '如需回滚本工具已做的部分修改，请运行 RDP-Restore-Original.bat。' -ForegroundColor Yellow
+    Write-Host '如需回滚本工具已做的部分修改，请在菜单选择 6，或运行 scripts\RDP-Restore-Original.bat。' -ForegroundColor Yellow
     Write-Host ('=' * 40) -ForegroundColor Red
 }
 
@@ -504,7 +506,7 @@ function Initialize-TermService {
     $startMode = [string]$wmi.StartMode
 
     if ($startMode -eq 'Disabled') {
-        Write-Warn 'TermService 当前启动类型为 Disabled，将临时改为 Manual；原始配置已记录，可用 RDP-Restore-Original.bat 恢复。'
+        Write-Warn 'TermService 当前启动类型为 Disabled，将临时改为 Manual；原始配置已记录，可在菜单选择 6，或运行 scripts\RDP-Restore-Original.bat 恢复。'
         $State.TermService.StartupTypeChanged = $true
         Save-StateFile -State $State
         Set-Service -Name 'TermService' -StartupType Manual -ErrorAction Stop
@@ -2247,11 +2249,11 @@ function Invoke-Status {
         $riskCount++
     }
     if ($account.Exists -and $account.DescriptionMatches -and $account.UserMayChangePassword) {
-        Write-Warn '受管账户仍允许自行修改密码；重新运行 RDP-Enable.bat 会收回该权限。'
+        Write-Warn '受管账户仍允许自行修改密码；在菜单选择 1，或重新运行 scripts\RDP-Enable.bat 会收回该权限。'
         $riskCount++
     }
     if ($account.Exists -and $account.DescriptionMatches -and -not $account.PasswordRequired) {
-        Write-Warn '受管账户当前不要求密码；请重新运行 RDP-Enable.bat 修复。'
+        Write-Warn '受管账户当前不要求密码；请在菜单选择 1，或重新运行 scripts\RDP-Enable.bat 修复。'
         $riskCount++
     }
     if ($riskCount -eq 0) {
@@ -2280,18 +2282,18 @@ function Get-StatusNextActions {
         $actions.Add('当前系统不支持作为 RDP Host，请改用 Windows 10/11 专业版、企业版或教育版。')
     }
     if (-not $RdpEnabled) {
-        $actions.Add('如需开启局域网 RDP，请运行 RDP-Enable.bat。')
+        $actions.Add('如需开启局域网 RDP，请在菜单选择 1，或运行 scripts\RDP-Enable.bat。')
     } else {
         if (-not $RuleOk) {
-            $actions.Add('本工具防火墙规则不完整，可重新运行 RDP-Enable.bat 修复。')
+            $actions.Add('本工具防火墙规则不完整，可在菜单选择 1，或重新运行 scripts\RDP-Enable.bat 修复。')
         }
-        $actions.Add('如需关闭新的 RDP 连接但保留账户，请运行 RDP-Disable.bat。')
+        $actions.Add('如需关闭新的 RDP 连接但保留账户，请在菜单选择 3，或运行 scripts\RDP-Disable.bat。')
     }
     if ($AccountExists -and $AccountManaged) {
-        $actions.Add('专用账户仍保留；删除请先注销其会话，再运行 RDP-Delete-Account.bat。')
+        $actions.Add('专用账户仍保留；删除请先注销其会话，再在菜单选择 4，或运行 scripts\RDP-Delete-Account.bat。')
     }
     if ($HasSnapshot) {
-        $actions.Add('如需恢复运行前配置，请运行 RDP-Restore-Original.bat。')
+        $actions.Add('如需恢复运行前配置，请在菜单选择 6，或运行 scripts\RDP-Restore-Original.bat。')
     } elseif ($RdpEnabled -or $AccountExists) {
         $actions.Add('当前没有状态快照；完整恢复可能无法还原最初的 RDP 注册表值。')
     }
@@ -3063,8 +3065,8 @@ function Invoke-DisableRdp {
     Write-Host ''
     Write-Host '说明：' -ForegroundColor Cyan
     Write-Host '  当前已禁止新的 RDP 连接。已有 RDP 会话可能仍然存在；本操作不会强制注销。'
-    Write-Host '  如果需要重新开启，请运行 RDP-Enable.bat。'
-    Write-Host '  如果需要删除专用账户，请运行 RDP-Delete-Account.bat。'
+    Write-Host '  如果需要重新开启，请在菜单选择 1，或运行 scripts\RDP-Enable.bat。'
+    Write-Host '  如果需要删除专用账户，请在菜单选择 4，或运行 scripts\RDP-Delete-Account.bat。'
     if ($result.ListenerActive) {
         Write-Host '  TCP 3389 监听可能仍然存在；TermService 未被强制停止。' -ForegroundColor DarkGray
     }
@@ -3239,21 +3241,35 @@ function Show-Help {
     Write-Banner
     Write-Host ("版本：{0}" -f $script:AppVersion) -ForegroundColor DarkGray
     Write-Host '用法：' -ForegroundColor Cyan
-    Write-Host '  RDP-Enable.bat                      开启/维护 RDP、创建或轮换专用账户并显示凭证'
-    Write-Host '  RDP-Disable.bat                     关闭新的 RDP 连接，删除受管防火墙规则；保留账户和快照'
-    Write-Host '  RDP-Delete-Account.bat              只删除受管专用账户；不改变 RDP 和防火墙'
-    Write-Host '  RDP-Disable-And-Delete.bat          关闭 RDP、删除规则，并在无活动会话时删除账户'
-    Write-Host '  RDP-Status.bat                      只读检查当前 RDP、账户、防火墙和网络状态'
-    Write-Host '  RDP-Restore-Original.bat            完整恢复运行前快照'
-    Write-Host '  RDP-QuickAccess.bat                 向后兼容：默认开启；支持 -Status / -Disable / -Help'
-    Write-Host '  RDP-QuickAccess.bat -Disable        旧版兼容别名，等同 RDP-Restore-Original.bat'
+    Write-Host '  RDP-QuickAccess.bat                 打开编号交互菜单（默认入口，进入后一次提权）'
+    Write-Host '  RDP-QuickAccess.bat -Menu           显式打开编号交互菜单'
+    Write-Host '  RDP-QuickAccess.bat -Enable         开启/维护 RDP、创建或轮换专用账户并显示凭证'
+    Write-Host '  RDP-QuickAccess.bat -Status         只读检查当前 RDP、账户、防火墙和网络状态'
+    Write-Host '  RDP-QuickAccess.bat -DisableRdp     关闭新的 RDP 连接，删除受管防火墙规则；保留账户和快照'
+    Write-Host '  RDP-QuickAccess.bat -DeleteAccount  只删除受管专用账户；不改变 RDP 和防火墙'
+    Write-Host '  RDP-QuickAccess.bat -DisableAndDelete  关闭 RDP、删除规则，并在无活动会话时删除账户'
+    Write-Host '  RDP-QuickAccess.bat -RestoreOriginal   完整恢复运行前快照'
+    Write-Host '  RDP-QuickAccess.bat -Disable        旧版兼容别名，等同 -RestoreOriginal'
     Write-Host '  RDP-QuickAccess.bat -Help           显示本帮助（不需要管理员权限）'
+    Write-Host '  scripts\RDP-Enable.bat              单次开启入口'
+    Write-Host '  scripts\RDP-Disable.bat             单次关闭新的 RDP 接入'
+    Write-Host '  scripts\RDP-Delete-Account.bat      单次删除受管账户'
+    Write-Host '  scripts\RDP-Disable-And-Delete.bat  单次关闭并删除'
+    Write-Host '  scripts\RDP-Status.bat              单次只读状态检查'
+    Write-Host '  scripts\RDP-Restore-Original.bat    单次完整恢复'
+    Write-Host ''
+    Write-Host '交互菜单：' -ForegroundColor Cyan
+    foreach ($item in @(Get-InteractiveMenuItems)) {
+        Write-Host ('  {0}  {1}' -f $item.Number, $item.Label)
+    }
     Write-Host ''
     Write-Host '操作说明：' -ForegroundColor Cyan
-    Write-Host '  * 开启、关闭、删除账户、完整恢复是独立操作，账户生命周期由独立 BAT 显式控制。'
-    Write-Host '  * 关闭窗口不会删除账户；RDP-Disable 只关闭新连接并保留账户和状态快照。'
+    Write-Host '  * 无参数运行 RDP-QuickAccess.bat 会进入编号菜单；输入数字执行对应操作，完成后返回菜单。'
+    Write-Host '  * 开启、关闭、删除账户、完整恢复是独立操作；菜单中的修改类操作会先要求确认。'
+    Write-Host '  * 关闭窗口不会删除账户；关闭 RDP 只禁止新连接并保留账户和状态快照。'
     Write-Host '  * 删除账户前检查本地/远程登录会话；存在活动或未注销会话时拒绝删除，不强制注销。'
-    Write-Host '  * RDP-Disable-And-Delete 在账户有活动会话时输出 PARTIAL，并保留账户。'
+    Write-Host '  * 关闭并删除在账户有活动会话时输出 PARTIAL，并保留账户。'
+    Write-Host '  * 显式参数仍可用于直接调用和自动化；多个操作参数同时使用会被拒绝。'
     Write-Host ''
     Write-Host '安全说明：' -ForegroundColor Yellow
     Write-Host '  * 仅支持 Windows 10/11 专业版、企业版、教育版、专业工作站版；家庭版会被拒绝。'
@@ -3271,35 +3287,174 @@ function Show-Help {
     Write-Host '兼容性：Windows PowerShell 5.1；需要管理员权限；支持中文和空格路径。' -ForegroundColor DarkGray
 }
 
-function Invoke-Main {
-    if ($Help) {
-        Show-Help
-        return 0
+function Get-InteractiveMenuItems {
+    return @(
+        [pscustomobject]@{ Number = '1'; Action = 'Enable'; Label = '开启 RDP'; RequiresConfirmation = $true; ConfirmationPrompt = '即将开启/维护 RDP，并创建或轮换受管账户密码。是否继续？（输入 y 确认）' }
+        [pscustomobject]@{ Number = '2'; Action = 'Status'; Label = '检查状态'; RequiresConfirmation = $false; ConfirmationPrompt = '' }
+        [pscustomobject]@{ Number = '3'; Action = 'DisableRdp'; Label = '关闭 RDP'; RequiresConfirmation = $true; ConfirmationPrompt = '即将关闭新的 RDP 连接并删除受管防火墙规则；账户和快照会保留。是否继续？（输入 y 确认）' }
+        [pscustomobject]@{ Number = '4'; Action = 'DeleteAccount'; Label = '删除受管账户'; RequiresConfirmation = $true; ConfirmationPrompt = '即将删除受管账户 rdp_access。存在活动会话时会拒绝删除。是否继续？（输入 y 确认）' }
+        [pscustomobject]@{ Number = '5'; Action = 'DisableAndDelete'; Label = '关闭并删除'; RequiresConfirmation = $true; ConfirmationPrompt = '即将关闭 RDP、删除受管规则，并在无活动会话时删除账户。是否继续？（输入 y 确认）' }
+        [pscustomobject]@{ Number = '6'; Action = 'RestoreOriginal'; Label = '恢复原始快照'; RequiresConfirmation = $true; ConfirmationPrompt = '即将按快照完整恢复运行前配置，并删除受管账户和防火墙规则。是否继续？（输入 y 确认）' }
+        [pscustomobject]@{ Number = '7'; Action = 'Help'; Label = '帮助'; RequiresConfirmation = $false; ConfirmationPrompt = '' }
+        [pscustomobject]@{ Number = '8'; Action = 'Exit'; Label = '退出'; RequiresConfirmation = $false; ConfirmationPrompt = '' }
+    )
+}
+
+function Resolve-InteractiveMenuChoice {
+    param(
+        [AllowNull()]
+        [AllowEmptyString()]
+        [string]$Choice
+    )
+
+    $normalized = ''
+    if ($null -ne $Choice) {
+        $normalized = $Choice.Trim()
     }
 
-    $modes = @()
-    if ($Enable) { $modes += 'Enable' }
-    if ($DisableRdp) { $modes += 'DisableRdp' }
-    if ($DeleteAccount) { $modes += 'DeleteAccount' }
-    if ($DisableAndDelete) { $modes += 'DisableAndDelete' }
-    if ($Status) { $modes += 'Status' }
-    if ($RestoreOriginal) { $modes += 'RestoreOriginal' }
-
-    if ($modes.Count -gt 1) {
-        throw '一次只能使用一个操作参数：-Enable / -DisableRdp / -DeleteAccount / -DisableAndDelete / -Status / -RestoreOriginal。旧版 -Disable 等同 -RestoreOriginal。'
+    if ([string]::IsNullOrWhiteSpace($normalized)) {
+        return [pscustomobject]@{
+            Valid                 = $false
+            Number                = $normalized
+            Action                = $null
+            Label                 = $null
+            RequiresConfirmation  = $false
+            ConfirmationPrompt    = ''
+            Message               = '未输入选项。请输入菜单中的数字 1-8。'
+        }
     }
 
-    $mode = 'Enable'
-    if ($modes.Count -eq 1) { $mode = $modes[0] }
+    foreach ($item in @(Get-InteractiveMenuItems)) {
+        if ($normalized -eq $item.Number) {
+            return [pscustomobject]@{
+                Valid                 = $true
+                Number                = $item.Number
+                Action                = $item.Action
+                Label                 = $item.Label
+                RequiresConfirmation  = [bool]$item.RequiresConfirmation
+                ConfirmationPrompt    = [string]$item.ConfirmationPrompt
+                Message               = ''
+            }
+        }
+    }
 
-    $needsLock = $mode -in @('Enable', 'DisableRdp', 'DeleteAccount', 'DisableAndDelete', 'RestoreOriginal')
+    return [pscustomobject]@{
+        Valid                 = $false
+        Number                = $normalized
+        Action                = $null
+        Label                 = $null
+        RequiresConfirmation  = $false
+        ConfirmationPrompt    = ''
+        Message               = ("无效选项 '{0}'。请输入菜单中的数字 1-8。" -f $normalized)
+    }
+}
+
+function Test-AffirmativeAnswer {
+    param(
+        [AllowNull()]
+        [AllowEmptyString()]
+        [string]$Answer
+    )
+
+    if ($null -eq $Answer) {
+        return $false
+    }
+
+    $normalized = $Answer.Trim().ToLowerInvariant()
+    return ($normalized -in @('y', 'yes', '是'))
+}
+
+function Test-NoPauseRequested {
+    return ($env:RDPQA_NOPAUSE -eq '1')
+}
+
+function Test-ConsoleInteractive {
+    try {
+        if ([Console]::IsInputRedirected) {
+            return $false
+        }
+    } catch {
+        return $true
+    }
+    return $true
+}
+
+function Show-InteractiveMenu {
+    Write-Banner 'MENU'
+    Write-Host ("版本：{0}" -f $script:AppVersion) -ForegroundColor DarkGray
+    Write-Host '请输入数字执行对应操作。修改类操作会先要求确认。' -ForegroundColor Gray
+    Write-Host ''
+    foreach ($item in @(Get-InteractiveMenuItems)) {
+        Write-Host ('  {0}  {1}' -f $item.Number, $item.Label) -ForegroundColor White
+    }
+    Write-Host ''
+}
+
+function Read-InteractiveMenuChoice {
+    try {
+        return (Read-Host '请选择')
+    } catch {
+        throw '无法读取菜单输入。请在交互式控制台中运行，或改用显式参数，例如 -Enable / -Status / -Help。'
+    }
+}
+
+function Confirm-InteractiveMenuAction {
+    param(
+        [Parameter(Mandatory = $true)]$Choice
+    )
+
+    if (-not [bool]$Choice.RequiresConfirmation) {
+        return $true
+    }
+
+    if (-not (Test-ConsoleInteractive)) {
+        Write-Warn '当前输入被重定向，已取消需要确认的操作。自动化请改用显式参数。'
+        return $false
+    }
+
+    $answer = ''
+    try {
+        $answer = Read-Host ([string]$Choice.ConfirmationPrompt)
+    } catch {
+        Write-Warn '无法读取确认输入，已取消本次操作。'
+        return $false
+    }
+
+    if (Test-AffirmativeAnswer -Answer $answer) {
+        return $true
+    }
+
+    Write-Info '已取消本次操作。'
+    return $false
+}
+
+function Wait-InteractiveMenuContinue {
+    if (Test-NoPauseRequested) {
+        return
+    }
+    if (-not (Test-ConsoleInteractive)) {
+        return
+    }
+    try {
+        Read-Host '按回车返回菜单' | Out-Null
+    } catch {
+        # 无法暂停时直接返回菜单。
+    }
+}
+
+function Invoke-SelectedOperation {
+    param(
+        [Parameter(Mandatory = $true)][string]$Mode
+    )
+
+    $needsLock = $Mode -in @('Enable', 'DisableRdp', 'DeleteAccount', 'DisableAndDelete', 'RestoreOriginal')
     if ($needsLock) {
         Assert-Administrator
         Enter-OperationLock
     }
 
     try {
-        switch ($mode) {
+        switch ($Mode) {
             'Enable' {
                 Invoke-EnableRdp
                 return 0
@@ -3325,7 +3480,7 @@ function Invoke-Main {
                 return 1
             }
             default {
-                throw "未知操作模式：$mode"
+                throw "未知操作模式：$Mode"
             }
         }
     } finally {
@@ -3333,6 +3488,86 @@ function Invoke-Main {
             Exit-OperationLock
         }
     }
+}
+
+function Invoke-InteractiveMenu {
+    if (-not (Test-ConsoleInteractive)) {
+        throw '交互菜单需要可输入的控制台。自动化请改用显式参数，例如 RDP-QuickAccess.bat -Enable。'
+    }
+
+    Assert-Administrator
+
+
+    while ($true) {
+        Show-InteractiveMenu
+        $rawChoice = Read-InteractiveMenuChoice
+        $choice = Resolve-InteractiveMenuChoice -Choice $rawChoice
+
+        if (-not [bool]$choice.Valid) {
+            Write-Warn ([string]$choice.Message)
+            Wait-InteractiveMenuContinue
+            continue
+        }
+
+        switch ([string]$choice.Action) {
+            'Exit' {
+                Write-Info '已退出。'
+                return 0
+            }
+            'Help' {
+                Show-Help
+                Wait-InteractiveMenuContinue
+            }
+            default {
+                if (-not (Confirm-InteractiveMenuAction -Choice $choice)) {
+                    Wait-InteractiveMenuContinue
+                    break
+                }
+
+                try {
+                    $actionExitCode = Invoke-SelectedOperation -Mode ([string]$choice.Action)
+                    if ($actionExitCode -ne 0) {
+                        Write-Warn ("操作结束，退出码 {0}。" -f $actionExitCode)
+                    }
+                } catch {
+                    Write-Failure -Message $_.Exception.Message
+                } finally {
+                    Exit-OperationLock
+                }
+
+                Wait-InteractiveMenuContinue
+            }
+        }
+    }
+}
+
+function Invoke-Main {
+    if ($Help) {
+        Show-Help
+        return 0
+    }
+
+    $modes = @()
+    if ($Enable) { $modes += 'Enable' }
+    if ($DisableRdp) { $modes += 'DisableRdp' }
+    if ($DeleteAccount) { $modes += 'DeleteAccount' }
+    if ($DisableAndDelete) { $modes += 'DisableAndDelete' }
+    if ($Status) { $modes += 'Status' }
+    if ($RestoreOriginal) { $modes += 'RestoreOriginal' }
+    if ($Menu) { $modes += 'Menu' }
+
+    if ($modes.Count -gt 1) {
+        throw '一次只能使用一个操作参数：-Enable / -DisableRdp / -DeleteAccount / -DisableAndDelete / -Status / -RestoreOriginal / -Menu。旧版 -Disable 等同 -RestoreOriginal。'
+    }
+
+    $mode = 'Menu'
+    if ($modes.Count -eq 1) { $mode = $modes[0] }
+
+    if ($mode -eq 'Menu') {
+        return (Invoke-InteractiveMenu)
+    }
+
+    return (Invoke-SelectedOperation -Mode $mode)
 }
 
 $script:IsDotSourced = ($MyInvocation.InvocationName -eq '.')
