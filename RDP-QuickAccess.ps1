@@ -17,7 +17,7 @@
 .NOTES
     需要 Windows PowerShell 5.1 和管理员权限。
     不支持 Windows 家庭版（Home）以及 Windows Server。
-    当前版本：1.3.3
+    当前版本：1.3.4
 #>
 [CmdletBinding()]
 param(
@@ -45,7 +45,7 @@ try {
 }
 
 $script:AppTitle            = 'RDP QUICK ACCESS'
-$script:AppVersion          = '1.3.3'
+$script:AppVersion          = '1.3.4'
 $script:RiskyRdpRuleDisplayLimit = 12
 $script:AccountName         = 'rdp_access'
 $script:OperationMutexName  = 'Global\RDP-QuickAccess-Instance'
@@ -3787,7 +3787,7 @@ function Get-InteractiveMenuItems {
         [pscustomobject]@{ Number = '5'; Action = 'DisableAndDelete'; Label = '关闭并删除'; RequiresConfirmation = $true; ConfirmationPrompt = '即将关闭 RDP、删除受管规则，并在无活动会话时删除账户。是否继续？（输入 y 确认）' }
         [pscustomobject]@{ Number = '6'; Action = 'RestoreOriginal'; Label = '恢复原始快照'; RequiresConfirmation = $true; ConfirmationPrompt = '即将按快照完整恢复运行前配置，并删除受管账户和防火墙规则。是否继续？（输入 y 确认）' }
         [pscustomobject]@{ Number = '7'; Action = 'Help'; Label = '帮助'; RequiresConfirmation = $false; ConfirmationPrompt = '' }
-        [pscustomobject]@{ Number = '8'; Action = 'Exit'; Label = '退出'; RequiresConfirmation = $false; ConfirmationPrompt = '' }
+        [pscustomobject]@{ Number = '0'; Action = 'Exit'; Label = '退出'; RequiresConfirmation = $false; ConfirmationPrompt = '' }
     )
 }
 
@@ -3811,7 +3811,7 @@ function Resolve-InteractiveMenuChoice {
             Label                 = $null
             RequiresConfirmation  = $false
             ConfirmationPrompt    = ''
-            Message               = '未输入选项。请输入菜单中的数字 1-8。'
+            Message               = '未输入选项。请输入菜单中的数字 1-7 或 0。'
         }
     }
 
@@ -3836,7 +3836,7 @@ function Resolve-InteractiveMenuChoice {
         Label                 = $null
         RequiresConfirmation  = $false
         ConfirmationPrompt    = ''
-        Message               = ("无效选项 '{0}'。请输入菜单中的数字 1-8。" -f $normalized)
+        Message               = ("无效选项 '{0}'。请输入菜单中的数字 1-7 或 0。" -f $normalized)
     }
 }
 
