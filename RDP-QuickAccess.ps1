@@ -17,7 +17,7 @@
 .NOTES
     需要 Windows PowerShell 5.1 和管理员权限。
     不支持 Windows 家庭版（Home）以及 Windows Server。
-    当前版本：1.3.2
+    当前版本：1.3.3
 #>
 [CmdletBinding()]
 param(
@@ -45,7 +45,8 @@ try {
 }
 
 $script:AppTitle            = 'RDP QUICK ACCESS'
-$script:AppVersion          = '1.3.2'
+$script:AppVersion          = '1.3.3'
+$script:RiskyRdpRuleDisplayLimit = 12
 $script:AccountName         = 'rdp_access'
 $script:OperationMutexName  = 'Global\RDP-QuickAccess-Instance'
 $script:OperationMutex      = $null
@@ -267,6 +268,7 @@ function Assert-Prerequisites {
         'Get-NetFirewallProfile', 'Get-NetFirewallRule', 'New-NetFirewallRule',
         'Set-NetFirewallRule', 'Remove-NetFirewallRule',
         'Get-NetFirewallPortFilter', 'Get-NetFirewallAddressFilter',
+        'Get-NetFirewallApplicationFilter', 'Get-NetFirewallServiceFilter',
         'Get-NetTCPConnection', 'Get-NetAdapter', 'Get-NetIPAddress',
         'Get-NetRoute', 'Get-NetConnectionProfile'
     )
@@ -1602,6 +1604,272 @@ function Assert-FirewallReady {
     return $status
 }
 
+function Test-FirewallFilterValueIsAny {
+    param(
+        [AllowNull()]
+        [AllowEmptyString()]
+        [string]$Value
+    )
+
+    if ([string]::IsNullOrWhiteSpace($Value)) { return $true }
+    $normalized = $Value.Trim()
+    return ($normalized -eq 'Any' -or $normalized -eq '*')
+}
+
+function Test-FirewallProgramCanMatchRdpHost {
+    param(
+        [AllowNull()]
+        [AllowEmptyString()]
+        [string]$Program
+    )
+
+    if (Test-FirewallFilterValueIsAny -Value $Program) { return $true }
+
+    $normalized = $Program.Trim().Trim('"')
+    if ($normalized -match '(?i)^System$') { return $true }
+
+    # Windows 防火墙程序路径使用反斜杠；Linux 测试宿主不能依赖 Path.GetFileName 拆分。
+    return ($normalized -match '(?i)(^|[\\/])svchost\.exe$')
+}
+
+function Test-FirewallServiceCanMatchRdpHost {
+    param(
+        [AllowNull()]
+        [AllowEmptyString()]
+        [string]$Service
+    )
+
+    if (Test-FirewallFilterValueIsAny -Value $Service) { return $true }
+    return ($Service.Trim() -match '(?i)^TermService$')
+}
+
+function Test-FirewallPackageCanMatchRdpHost {
+    param(
+        [AllowNull()]
+        [AllowEmptyString()]
+        [string]$Package
+    )
+
+    return (Test-FirewallFilterValueIsAny -Value $Package)
+}
+
+function Test-FirewallRuleScopeCanMatchRdpHost {
+    param(
+        [AllowNull()]
+        [AllowEmptyString()]
+        [string]$Program = 'Any',
+        [AllowNull()]
+        [AllowEmptyString()]
+        [string]$Service = 'Any',
+        [AllowNull()]
+        [AllowEmptyString()]
+        [string]$Package = 'Any'
+    )
+
+    if (-not (Test-FirewallProgramCanMatchRdpHost -Program $Program)) { return $false }
+    if (-not (Test-FirewallServiceCanMatchRdpHost -Service $Service)) { return $false }
+    if (-not (Test-FirewallPackageCanMatchRdpHost -Package $Package)) { return $false }
+    return $true
+}
+
+function Get-FirewallLocalPortMatchKind {
+    param(
+        $Ports,
+        [int]$Port = 3389
+    )
+
+    $hasAny = $false
+    $hasExact = $false
+    $hasRange = $false
+    foreach ($item in @($Ports)) {
+        $text = [string]$item
+        if ([string]::IsNullOrWhiteSpace($text)) { continue }
+        if ($text.Trim() -eq 'Any') {
+            $hasAny = $true
+            continue
+        }
+        if ($text -match '^\s*(\d+)\s*-\s*(\d+)\s*$') {
+            if ($Port -ge [int]$Matches[1] -and $Port -le [int]$Matches[2]) {
+                $hasRange = $true
+            }
+        } elseif ($text -match '^\s*(\d+)\s*$') {
+            if ([int]$Matches[1] -eq $Port) {
+                $hasExact = $true
+            }
+        }
+    }
+
+    if ($hasAny) { return 'Any' }
+    if ($hasExact) { return 'Exact' }
+    if ($hasRange) { return 'Range' }
+    return 'None'
+}
+
+function Test-FirewallRemoteAddressIsAny {
+    param($RemoteAddress)
+
+    $remoteText = (@($RemoteAddress) -join ',')
+    return ($remoteText -match '(?i)(^|,)\s*Any\s*($|,)')
+}
+
+function Get-RiskyRdpRuleReason {
+    param(
+        $LocalPort,
+        $RemoteAddress,
+        [string]$Protocol = 'TCP'
+    )
+
+    if ([string]$Protocol -notin @('TCP', 'Any')) { return $null }
+    if (-not (Test-FirewallRemoteAddressIsAny -RemoteAddress $RemoteAddress)) { return $null }
+
+    $kind = Get-FirewallLocalPortMatchKind -Ports $LocalPort -Port $script:RdpPort
+    switch ($kind) {
+        'Any' { return 'LocalPort 与 RemoteAddress 均为 Any' }
+        'Exact' { return 'LocalPort=3389，RemoteAddress 为 Any' }
+        'Range' { return 'LocalPort 包含 3389，RemoteAddress 为 Any' }
+        default { return $null }
+    }
+}
+
+function Test-RiskyRdpFirewallRule {
+    param(
+        [AllowNull()]
+        [AllowEmptyString()]
+        [string]$Name = '',
+        $ManagedNames = $null,
+        [string]$Protocol = 'TCP',
+        $LocalPort = 'Any',
+        $RemoteAddress = 'Any',
+        [AllowNull()]
+        [AllowEmptyString()]
+        [string]$Program = 'Any',
+        [AllowNull()]
+        [AllowEmptyString()]
+        [string]$Service = 'Any',
+        [AllowNull()]
+        [AllowEmptyString()]
+        [string]$Package = 'Any'
+    )
+
+    if ($null -ne $ManagedNames -and -not [string]::IsNullOrWhiteSpace($Name) -and $ManagedNames.ContainsKey($Name)) {
+        return $false
+    }
+    if (-not (Test-FirewallRuleScopeCanMatchRdpHost -Program $Program -Service $Service -Package $Package)) {
+        return $false
+    }
+
+    $reason = Get-RiskyRdpRuleReason -LocalPort $LocalPort -RemoteAddress $RemoteAddress -Protocol $Protocol
+    return (-not [string]::IsNullOrWhiteSpace([string]$reason))
+}
+
+function ConvertTo-FirewallFilterMap {
+    param($Filters)
+
+    $map = @{}
+    foreach ($filter in @($Filters)) {
+        if ($null -eq $filter) { continue }
+        $id = [string]$filter.InstanceID
+        if ([string]::IsNullOrWhiteSpace($id)) { continue }
+        if (-not $map.ContainsKey($id)) {
+            $map[$id] = $filter
+        }
+    }
+    return $map
+}
+
+function Get-FirewallFilterMap {
+    param(
+        [Parameter(Mandatory = $true)][string]$CommandName
+    )
+
+    try {
+        $command = Get-Command -Name $CommandName -ErrorAction Stop
+        $filters = @(& $command -ErrorAction Stop)
+        return (ConvertTo-FirewallFilterMap -Filters $filters)
+    } catch {
+        return $null
+    }
+}
+
+function Get-AssociatedFirewallFilter {
+    param(
+        $Rule,
+        $FilterMap,
+        [string]$CommandName
+    )
+
+    if ($null -eq $Rule) { return $null }
+
+    $id = [string]$Rule.InstanceID
+    if ($null -ne $FilterMap -and -not [string]::IsNullOrWhiteSpace($id) -and $FilterMap.ContainsKey($id)) {
+        return $FilterMap[$id]
+    }
+
+    if ([string]::IsNullOrWhiteSpace($CommandName)) { return $null }
+    try {
+        $filters = @($Rule | & $CommandName -ErrorAction Stop)
+        if ($filters.Count -gt 0) { return $filters[0] }
+    } catch {
+        return $null
+    }
+    return $null
+}
+
+function Get-RiskyRdpRuleDisplayItems {
+    param(
+        $Rules,
+        [int]$Limit = 0
+    )
+
+    if ($Limit -le 0) {
+        $Limit = [int]$script:RiskyRdpRuleDisplayLimit
+    }
+
+    $list = @($Rules)
+    $shown = @()
+    $omitted = 0
+    if ($list.Count -le $Limit) {
+        $shown = $list
+    } else {
+        $shown = @($list[0..($Limit - 1)])
+        $omitted = $list.Count - $Limit
+    }
+
+    return [pscustomobject]@{
+        Shown         = $shown
+        OmittedCount  = $omitted
+        TotalCount    = $list.Count
+        Limit         = $Limit
+    }
+}
+
+function Write-RiskyRdpRuleWarnings {
+    param(
+        $Rules,
+        [switch]$StatusStyle
+    )
+
+    $list = @($Rules)
+    if ($list.Count -eq 0) { return }
+
+    if ($StatusStyle) {
+        Write-Warn "发现 $($list.Count) 条范围可能过宽的 3389 入站规则（本工具不会修改它们）："
+    } else {
+        Write-Warn "发现 $($list.Count) 条范围可能过宽的 3389 入站规则（本工具不会修改）："
+    }
+
+    $display = Get-RiskyRdpRuleDisplayItems -Rules $list
+    foreach ($risky in @($display.Shown)) {
+        Write-Host ("  - {0} | Profile={1} | RemoteAddress={2} | {3}" -f $risky.DisplayName, $risky.Profile, $risky.RemoteAddress, $risky.Reason) -ForegroundColor Yellow
+    }
+    if ([int]$display.OmittedCount -gt 0) {
+        Write-Host ("  - ... 其余 {0} 条省略" -f $display.OmittedCount) -ForegroundColor Yellow
+    }
+    if (-not $StatusStyle) {
+        Write-Warn '这些规则允许任意远程地址，可能扩大暴露范围；请管理员核查。'
+    }
+}
+
 function Get-RiskyRdpRules {
     $managed = @(Get-ManagedFirewallRules)
     $managedNames = @{}
@@ -1611,50 +1879,59 @@ function Get-RiskyRdpRules {
 
     $risky = New-Object -TypeName 'System.Collections.Generic.List[object]'
     $rules = @(Get-NetFirewallRule -Direction Inbound -Enabled True -Action Allow -ErrorAction SilentlyContinue)
+
+    # 一次性拉取过滤器并按 InstanceID 建表，避免对每条规则单独查询导致 Windows 11 上明显卡顿。
+    $portMap = Get-FirewallFilterMap -CommandName 'Get-NetFirewallPortFilter'
+    $addressMap = Get-FirewallFilterMap -CommandName 'Get-NetFirewallAddressFilter'
+    $applicationMap = Get-FirewallFilterMap -CommandName 'Get-NetFirewallApplicationFilter'
+    $serviceMap = Get-FirewallFilterMap -CommandName 'Get-NetFirewallServiceFilter'
+
     foreach ($rule in $rules) {
         if ($managedNames.ContainsKey([string]$rule.Name)) { continue }
 
-        $portFilters = @()
-        try {
-            $portFilters = @($rule | Get-NetFirewallPortFilter -ErrorAction Stop)
-        } catch {
-            continue
-        }
-        if ($portFilters.Count -eq 0) { continue }
+        $portFilter = Get-AssociatedFirewallFilter -Rule $rule -FilterMap $portMap -CommandName 'Get-NetFirewallPortFilter'
+        if ($null -eq $portFilter) { continue }
 
-        if (-not (Test-FirewallPortIncludes -Ports $portFilters[0].LocalPort -Port $script:RdpPort)) { continue }
+        $protocol = [string]$portFilter.Protocol
+        $localPort = $portFilter.LocalPort
 
-        $portText = (@($portFilters[0].LocalPort) -join ',')
-        $protocol = [string]$portFilters[0].Protocol
-        if ($protocol -notin @('TCP', 'Any')) { continue }
-
-        $addressFilters = @()
-        try {
-            $addressFilters = @($rule | Get-NetFirewallAddressFilter -ErrorAction Stop)
-        } catch {
-            $addressFilters = @()
-        }
-        $remotes = @()
-        if ($addressFilters.Count -gt 0) {
-            $remotes = @($addressFilters[0].RemoteAddress)
+        $addressFilter = Get-AssociatedFirewallFilter -Rule $rule -FilterMap $addressMap -CommandName 'Get-NetFirewallAddressFilter'
+        $remotes = @('Any')
+        if ($null -ne $addressFilter) {
+            $remotes = @($addressFilter.RemoteAddress)
         }
         $remoteText = ($remotes -join ',')
-        $profiles = [string]$rule.Profile
-        $anyRemote = ($remoteText -match '(?i)(^|,)\s*Any\s*($|,)')
 
-        if ($anyRemote) {
-            $reason = 'RemoteAddress 为 Any'
-            if ($portText -eq 'Any') {
-                $reason = 'LocalPort 与 RemoteAddress 均为 Any'
-            }
-            $risky.Add([pscustomobject]@{
-                DisplayName   = [string]$rule.DisplayName
-                DisplayGroup  = [string]$rule.DisplayGroup
-                Profile       = $profiles
-                RemoteAddress = $remoteText
-                Reason        = $reason
-            })
+        $applicationFilter = Get-AssociatedFirewallFilter -Rule $rule -FilterMap $applicationMap -CommandName 'Get-NetFirewallApplicationFilter'
+        $program = 'Any'
+        $package = 'Any'
+        if ($null -ne $applicationFilter) {
+            $program = [string]$applicationFilter.Program
+            $package = [string]$applicationFilter.Package
         }
+
+        $serviceFilter = Get-AssociatedFirewallFilter -Rule $rule -FilterMap $serviceMap -CommandName 'Get-NetFirewallServiceFilter'
+        $service = 'Any'
+        if ($null -ne $serviceFilter) {
+            $service = [string]$serviceFilter.Service
+        }
+
+        if (-not (Test-RiskyRdpFirewallRule -Name ([string]$rule.Name) -ManagedNames $managedNames -Protocol $protocol -LocalPort $localPort -RemoteAddress $remotes -Program $program -Service $service -Package $package)) {
+            continue
+        }
+
+        $reason = Get-RiskyRdpRuleReason -LocalPort $localPort -RemoteAddress $remotes -Protocol $protocol
+        $risky.Add([pscustomobject]@{
+            DisplayName   = [string]$rule.DisplayName
+            DisplayGroup  = [string]$rule.DisplayGroup
+            Profile       = [string]$rule.Profile
+            RemoteAddress = $remoteText
+            LocalPort     = (@($localPort) -join ',')
+            Program       = $program
+            Service       = $service
+            Package       = $package
+            Reason        = $reason
+        })
     }
     return $risky.ToArray()
 }
@@ -2062,6 +2339,7 @@ function Show-EnableResult {
         if ($interactive) {
             $answer = ''
             try {
+                Clear-StaleConsoleInput
                 $answer = Read-Host '是否将连接命令复制到剪贴板？（输入 y 确认，直接回车跳过）'
             } catch {
                 $answer = ''
@@ -2141,13 +2419,10 @@ function Invoke-EnableRdp {
         Initialize-FirewallRule -State $state
 
         try {
+            Write-Info '正在检查可能扩大 TCP 3389 暴露范围的入站防火墙规则...'
             $riskyRules = @(Get-RiskyRdpRules)
             if ($riskyRules.Count -gt 0) {
-                Write-Warn "发现 $($riskyRules.Count) 条范围可能过宽的 3389 入站规则（本工具不会修改）："
-                foreach ($risky in $riskyRules) {
-                    Write-Host ("  - {0} | Profile={1} | RemoteAddress={2} | {3}" -f $risky.DisplayName, $risky.Profile, $risky.RemoteAddress, $risky.Reason) -ForegroundColor Yellow
-                }
-                Write-Warn '这些规则允许任意远程地址，可能扩大暴露范围；请管理员核查。'
+                Write-RiskyRdpRuleWarnings -Rules $riskyRules
             }
         } catch {
             Write-Warn "检查现有 3389 入站规则失败：$($_.Exception.Message)"
@@ -2318,6 +2593,7 @@ function Invoke-Status {
 
     $riskyRules = @()
     try {
+        Write-Info '正在检查可能扩大 TCP 3389 暴露范围的入站防火墙规则...'
         $riskyRules = @(Get-RiskyRdpRules)
     } catch {
         Write-Warn "检查范围过宽的 3389 入站规则失败：$($_.Exception.Message)"
@@ -2325,10 +2601,7 @@ function Invoke-Status {
     if ($riskyRules.Count -eq 0) {
         Write-Kv '其他范围过宽的 3389 入站规则' '未发现' Green
     } else {
-        Write-Warn "发现 $($riskyRules.Count) 条范围可能过宽的 3389 入站规则（本工具不会修改它们）："
-        foreach ($risky in $riskyRules) {
-            Write-Host ("  - {0} | Profile={1} | RemoteAddress={2} | {3}" -f $risky.DisplayName, $risky.Profile, $risky.RemoteAddress, $risky.Reason) -ForegroundColor Yellow
-        }
+        Write-RiskyRdpRuleWarnings -Rules $riskyRules -StatusStyle
     }
 
     Write-Section '专用账户'
@@ -3481,7 +3754,9 @@ function Show-Help {
     Write-Host ''
     Write-Host '操作说明：' -ForegroundColor Cyan
     Write-Host '  * 无参数运行 RDP-QuickAccess.bat 会进入编号菜单；输入数字执行对应操作，完成后返回菜单。'
+    Write-Host '  * 菜单在请选择时直接回车会重新提示；无效数字只显示警告，不会反复重绘整个菜单。'
     Write-Host '  * 开启、关闭、删除账户、完整恢复是独立操作；菜单中的修改类操作会先要求确认。'
+    Write-Host '  * 风险提示只检查可能匹配 RDP/TermService 的入站规则，不会把 Spotify、游戏或商店应用的 Any 端口规则当成 3389 暴露。'
     Write-Host '  * 关闭窗口不会删除账户；关闭 RDP 只禁止新连接并保留账户和状态快照。'
     Write-Host '  * 删除账户前检查本地/远程登录会话；存在活动或未注销会话时拒绝删除，不强制注销。'
     Write-Host '  * 关闭并删除在账户有活动会话时输出 PARTIAL，并保留账户。'
@@ -3595,6 +3870,41 @@ function Test-ConsoleInteractive {
     return $true
 }
 
+function Clear-StaleConsoleInput {
+    try {
+        if (-not (Test-ConsoleInteractive)) {
+            return
+        }
+        while ([Console]::KeyAvailable) {
+            [void][Console]::ReadKey($true)
+        }
+    } catch {
+        # 输入被重定向、非交互宿主或不支持按键缓冲时直接跳过，避免测试和自动化崩溃。
+    }
+}
+
+function Get-InteractiveInvalidMenuChoiceHandling {
+    param(
+        [AllowNull()]
+        [AllowEmptyString()]
+        [string]$Choice
+    )
+
+    $normalized = ''
+    if ($null -ne $Choice) {
+        $normalized = $Choice.Trim()
+    }
+    $empty = [string]::IsNullOrWhiteSpace($normalized)
+
+    return [pscustomobject]@{
+        Empty       = $empty
+        ShowWarning = (-not $empty)
+        Pause       = $false
+        RedrawMenu  = $false
+        RetryPrompt = $true
+    }
+}
+
 function Show-InteractiveMenu {
     Write-Banner 'MENU'
     Write-Host ("版本：{0}" -f $script:AppVersion) -ForegroundColor DarkGray
@@ -3608,6 +3918,7 @@ function Show-InteractiveMenu {
 
 function Read-InteractiveMenuChoice {
     try {
+        Clear-StaleConsoleInput
         return (Read-Host '请选择')
     } catch {
         throw '无法读取菜单输入。请在交互式控制台中运行，或改用显式参数，例如 -Enable / -Status / -Help。'
@@ -3630,6 +3941,7 @@ function Confirm-InteractiveMenuAction {
 
     $answer = ''
     try {
+        Clear-StaleConsoleInput
         $answer = Read-Host ([string]$Choice.ConfirmationPrompt)
     } catch {
         Write-Warn '无法读取确认输入，已取消本次操作。'
@@ -3652,6 +3964,7 @@ function Wait-InteractiveMenuContinue {
         return
     }
     try {
+        Clear-StaleConsoleInput
         Read-Host '按回车返回菜单' | Out-Null
     } catch {
         # 无法暂停时直接返回菜单。
@@ -3716,13 +4029,19 @@ function Invoke-InteractiveMenu {
 
     while ($true) {
         Show-InteractiveMenu
-        $rawChoice = Read-InteractiveMenuChoice
-        $choice = Resolve-InteractiveMenuChoice -Choice $rawChoice
+        $choice = $null
+        while ($true) {
+            $rawChoice = Read-InteractiveMenuChoice
+            $resolved = Resolve-InteractiveMenuChoice -Choice $rawChoice
+            if ([bool]$resolved.Valid) {
+                $choice = $resolved
+                break
+            }
 
-        if (-not [bool]$choice.Valid) {
-            Write-Warn ([string]$choice.Message)
-            Wait-InteractiveMenuContinue
-            continue
+            $handling = Get-InteractiveInvalidMenuChoiceHandling -Choice $rawChoice
+            if ([bool]$handling.ShowWarning) {
+                Write-Warn ([string]$resolved.Message)
+            }
         }
 
         switch ([string]$choice.Action) {

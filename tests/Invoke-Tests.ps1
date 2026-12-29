@@ -47,7 +47,11 @@ Assert-True -Condition ($testBytes.Length -ge 3 -and $testBytes[0] -eq 0xEF -and
 
 . $scriptPath
 
-Assert-Equal -Expected '1.3.2' -Actual $script:AppVersion -Name 'App version is 1.3.2'
+Assert-Equal -Expected '1.3.3' -Actual $script:AppVersion -Name 'App version is 1.3.3'
+Assert-True -Condition ([bool](Get-Command Test-RiskyRdpFirewallRule -ErrorAction SilentlyContinue)) -Name 'Test-RiskyRdpFirewallRule is defined'
+Assert-True -Condition ([bool](Get-Command Get-RiskyRdpRuleDisplayItems -ErrorAction SilentlyContinue)) -Name 'Get-RiskyRdpRuleDisplayItems is defined'
+Assert-True -Condition ([bool](Get-Command Clear-StaleConsoleInput -ErrorAction SilentlyContinue)) -Name 'Clear-StaleConsoleInput is defined'
+Assert-True -Condition ([bool](Get-Command Get-InteractiveInvalidMenuChoiceHandling -ErrorAction SilentlyContinue)) -Name 'Get-InteractiveInvalidMenuChoiceHandling is defined'
 Assert-True -Condition ([bool](Get-Command Get-InteractiveMenuItems -ErrorAction SilentlyContinue)) -Name 'Get-InteractiveMenuItems is defined'
 Assert-True -Condition ([bool](Get-Command Resolve-InteractiveMenuChoice -ErrorAction SilentlyContinue)) -Name 'Resolve-InteractiveMenuChoice is defined'
 Assert-True -Condition ([bool](Get-Command Invoke-InteractiveMenu -ErrorAction SilentlyContinue)) -Name 'Invoke-InteractiveMenu is defined'
@@ -123,7 +127,7 @@ Assert-True -Condition $tooShort -Name 'Passwords shorter than 24 are rejected'
 
 $hostExe = [System.Diagnostics.Process]::GetCurrentProcess().MainModule.FileName
 $helpOutput = & $hostExe -NoProfile -File $scriptPath -Help 2>&1 | Out-String
-Assert-True -Condition ($helpOutput -match '1\.3\.2') -Name 'Help output includes version 1.3.2'
+Assert-True -Condition ($helpOutput -match '1\.3\.3') -Name 'Help output includes version 1.3.3'
 Assert-True -Condition ($helpOutput -match 'RDP-Restore-Original\.bat') -Name 'Help output documents restore entry point'
 Assert-True -Condition ($helpOutput -match 'scripts\\RDP-Enable\.bat') -Name 'Help output documents scripts folder launchers'
 Assert-True -Condition ($helpOutput -match '编号交互菜单') -Name 'Help output documents the numbered interactive menu'
@@ -180,6 +184,9 @@ Assert-True -Condition ($source -match 'UfPasswdNotReqd') -Name 'Password-requir
 Assert-True -Condition ($source -match 'Win32_UserAccount') -Name 'Password-required checks can fall back to Win32_UserAccount'
 Assert-True -Condition ($source -match 'OrdinalIgnoreCase') -Name 'Session account matching is case-insensitive'
 Assert-True -Condition ($source -match '状态文件是重解析点，拒绝读取') -Name 'State file reparse points are rejected on read'
+Assert-True -Condition ($source -match 'Get-NetFirewallApplicationFilter') -Name 'Risky-rule inspection reads application filters'
+Assert-True -Condition ($source -match 'Get-NetFirewallServiceFilter') -Name 'Risky-rule inspection reads service filters'
+Assert-True -Condition ($source -match '\$rule \| Get-NetFirewallPortFilter' -or $source -match 'Get-AssociatedFirewallFilter') -Name 'Firewall inspection can resolve associated filters without relying only on per-rule loops'
 
 Assert-True -Condition ([bool](Get-Command ConvertFrom-LocalAccountUserFlags -ErrorAction SilentlyContinue)) -Name 'ConvertFrom-LocalAccountUserFlags is defined'
 Assert-True -Condition ([bool](Get-Command Resolve-LocalAccountPasswordPolicy -ErrorAction SilentlyContinue)) -Name 'Resolve-LocalAccountPasswordPolicy is defined'
@@ -495,6 +502,81 @@ Assert-True -Condition (Test-AffirmativeAnswer -Answer ' YES ') -Name 'Confirmat
 Assert-True -Condition (Test-AffirmativeAnswer -Answer '是') -Name 'Confirmation accepts 是'
 Assert-True -Condition (-not (Test-AffirmativeAnswer -Answer 'n')) -Name 'Confirmation rejects n'
 Assert-True -Condition (-not (Test-AffirmativeAnswer -Answer '')) -Name 'Confirmation rejects empty input'
+
+$emptyHandling = Get-InteractiveInvalidMenuChoiceHandling -Choice ''
+Assert-True -Condition ([bool]$emptyHandling.Empty) -Name 'Empty menu choice is treated as empty'
+Assert-True -Condition (-not [bool]$emptyHandling.ShowWarning) -Name 'Empty menu choice silently re-prompts'
+Assert-True -Condition (-not [bool]$emptyHandling.Pause) -Name 'Empty menu choice does not pause for 按回车返回菜单'
+Assert-True -Condition (-not [bool]$emptyHandling.RedrawMenu) -Name 'Empty menu choice does not redraw the full menu'
+Assert-True -Condition ([bool]$emptyHandling.RetryPrompt) -Name 'Empty menu choice returns directly to 请选择'
+$blankHandling = Get-InteractiveInvalidMenuChoiceHandling -Choice '   '
+Assert-True -Condition ([bool]$blankHandling.Empty) -Name 'Whitespace-only menu choice is treated as empty'
+$invalidHandling = Get-InteractiveInvalidMenuChoiceHandling -Choice '9'
+Assert-True -Condition (-not [bool]$invalidHandling.Empty) -Name 'Invalid numeric menu choice is not empty'
+Assert-True -Condition ([bool]$invalidHandling.ShowWarning) -Name 'Invalid menu choice shows a concise warning'
+Assert-True -Condition (-not [bool]$invalidHandling.Pause) -Name 'Invalid menu choice does not pause for 按回车返回菜单'
+Assert-True -Condition (-not [bool]$invalidHandling.RedrawMenu) -Name 'Invalid menu choice does not redraw the full menu'
+Assert-True -Condition ([bool]$invalidHandling.RetryPrompt) -Name 'Invalid menu choice returns directly to 请选择'
+
+$menuSource = [System.IO.File]::ReadAllText($scriptPath)
+Assert-True -Condition ($menuSource -match 'Get-InteractiveInvalidMenuChoiceHandling -Choice \$rawChoice') -Name 'Interactive menu uses streamlined invalid-choice handling'
+Assert-True -Condition ($menuSource -notmatch '(?s)if \(-not \[bool\]\$choice\.Valid\) \{\s*Write-Warn \(\[string\]\$choice\.Message\)\s*Wait-InteractiveMenuContinue') -Name 'Invalid menu choices no longer pause and redraw the whole menu'
+
+$flushFailed = $false
+try {
+    Clear-StaleConsoleInput
+} catch {
+    $flushFailed = $true
+}
+Assert-True -Condition (-not $flushFailed) -Name 'Clear-StaleConsoleInput does not crash when stdin is redirected or non-interactive'
+Assert-True -Condition ($menuSource -match 'function Clear-StaleConsoleInput') -Name 'Console input flush helper is present in the main script'
+Assert-True -Condition ($menuSource -match 'Clear-StaleConsoleInput') -Name 'Interactive prompts flush stale console keystrokes'
+
+Assert-True -Condition (Test-FirewallProgramCanMatchRdpHost -Program 'Any') -Name 'Program Any can match RDP host'
+Assert-True -Condition (Test-FirewallProgramCanMatchRdpHost -Program 'System') -Name 'Program System can match RDP host'
+Assert-True -Condition (Test-FirewallProgramCanMatchRdpHost -Program 'svchost.exe') -Name 'Bare svchost.exe program scope can match RDP host'
+Assert-True -Condition (Test-FirewallProgramCanMatchRdpHost -Program '%SystemRoot%\system32\svchost.exe') -Name 'svchost.exe program scope can match RDP host'
+Assert-True -Condition (Test-FirewallProgramCanMatchRdpHost -Program 'C:\Windows\System32\svchost.exe') -Name 'Full svchost.exe path can match RDP host'
+Assert-True -Condition (-not (Test-FirewallProgramCanMatchRdpHost -Program 'C:\Users\me\AppData\Roaming\Spotify\spotify.exe')) -Name 'spotify.exe program scope cannot match RDP host'
+Assert-True -Condition (-not (Test-FirewallProgramCanMatchRdpHost -Program 'C:\Program Files (x86)\Steam\steam.exe')) -Name 'Steam program scope cannot match RDP host'
+Assert-True -Condition (Test-FirewallServiceCanMatchRdpHost -Service 'Any') -Name 'Service Any can match TermService'
+Assert-True -Condition (Test-FirewallServiceCanMatchRdpHost -Service 'TermService') -Name 'TermService scope can match RDP host'
+Assert-True -Condition (-not (Test-FirewallServiceCanMatchRdpHost -Service 'Dnscache')) -Name 'Unrelated service scope cannot match TermService'
+Assert-True -Condition (Test-FirewallPackageCanMatchRdpHost -Package 'Any') -Name 'Package Any can match RDP host'
+Assert-True -Condition (-not (Test-FirewallPackageCanMatchRdpHost -Package 'Microsoft.WindowsAlarms_8wekyb3d8bbwe')) -Name 'Unrelated UWP package scope cannot match RDP host'
+
+Assert-True -Condition (Test-RiskyRdpFirewallRule -Protocol 'TCP' -LocalPort 'Any' -RemoteAddress 'Any' -Program 'Any' -Service 'Any' -Package 'Any') -Name 'Unscoped Any/Any inbound rule is flagged as risky'
+Assert-True -Condition (Test-RiskyRdpFirewallRule -Protocol 'TCP' -LocalPort '3389' -RemoteAddress 'Any' -Program 'Any' -Service 'TermService' -Package 'Any') -Name 'Unscoped TermService TCP 3389 Any-remote rule is flagged'
+Assert-True -Condition (Test-RiskyRdpFirewallRule -Protocol 'TCP' -LocalPort '3389' -RemoteAddress 'Any' -Program '%SystemRoot%\system32\svchost.exe' -Service 'TermService' -Package 'Any') -Name 'svchost.exe TermService TCP 3389 Any-remote rule is flagged'
+Assert-True -Condition (Test-RiskyRdpFirewallRule -Protocol 'Any' -LocalPort '3380-3390' -RemoteAddress 'Any' -Program 'System' -Service 'Any' -Package 'Any') -Name 'System-scoped port range covering 3389 with Any remote is flagged'
+Assert-True -Condition (-not (Test-RiskyRdpFirewallRule -Protocol 'TCP' -LocalPort 'Any' -RemoteAddress 'Any' -Program 'C:\Program Files\Spotify\spotify.exe' -Service 'Any' -Package 'Any')) -Name 'spotify.exe LocalPort=Any rule is not treated as RDP exposure'
+Assert-True -Condition (-not (Test-RiskyRdpFirewallRule -Protocol 'TCP' -LocalPort 'Any' -RemoteAddress 'Any' -Program 'C:\Program Files (x86)\Steam\steam.exe' -Service 'Any' -Package 'Any')) -Name 'Steam LocalPort=Any rule is not treated as RDP exposure'
+Assert-True -Condition (-not (Test-RiskyRdpFirewallRule -Protocol 'TCP' -LocalPort 'Any' -RemoteAddress 'Any' -Program 'Any' -Service 'Any' -Package 'Microsoft.WindowsCalculator_8wekyb3d8bbwe')) -Name 'UWP package LocalPort=Any rule is not treated as RDP exposure'
+Assert-True -Condition (-not (Test-RiskyRdpFirewallRule -Protocol 'TCP' -LocalPort '3389' -RemoteAddress 'LocalSubnet' -Program 'Any' -Service 'TermService' -Package 'Any')) -Name 'LocalSubnet-scoped 3389 rule is not flagged as Any-remote risk'
+Assert-True -Condition (-not (Test-RiskyRdpFirewallRule -Protocol 'UDP' -LocalPort '3389' -RemoteAddress 'Any' -Program 'Any' -Service 'TermService' -Package 'Any')) -Name 'UDP 3389 rule is not flagged as TCP RDP exposure'
+Assert-True -Condition (-not (Test-RiskyRdpFirewallRule -Protocol 'TCP' -LocalPort '3390' -RemoteAddress 'Any' -Program 'Any' -Service 'Any' -Package 'Any')) -Name 'Rule for a different local port is not flagged'
+
+Assert-Equal -Expected 'LocalPort 与 RemoteAddress 均为 Any' -Actual (Get-RiskyRdpRuleReason -LocalPort 'Any' -RemoteAddress 'Any' -Protocol 'TCP') -Name 'Any/Any risky rule reason stays explicit'
+Assert-Equal -Expected 'LocalPort=3389，RemoteAddress 为 Any' -Actual (Get-RiskyRdpRuleReason -LocalPort '3389' -RemoteAddress 'Any' -Protocol 'TCP') -Name 'Explicit LocalPort=3389 risky rule reason is distinct from Any'
+Assert-Equal -Expected 'LocalPort 包含 3389，RemoteAddress 为 Any' -Actual (Get-RiskyRdpRuleReason -LocalPort '3380-3390' -RemoteAddress 'Any' -Protocol 'TCP') -Name 'Port range covering 3389 uses a distinct risky-rule reason'
+Assert-True -Condition ($null -eq (Get-RiskyRdpRuleReason -LocalPort '3390' -RemoteAddress 'Any' -Protocol 'TCP')) -Name 'Non-3389 ports do not produce a risky-rule reason'
+
+$manyRules = @()
+for ($i = 1; $i -le 20; $i++) {
+    $manyRules += [pscustomobject]@{ DisplayName = "Rule$i"; Profile = 'Any'; RemoteAddress = 'Any'; Reason = 'LocalPort 与 RemoteAddress 均为 Any' }
+}
+$truncated = Get-RiskyRdpRuleDisplayItems -Rules $manyRules -Limit 12
+Assert-Equal -Expected 20 -Actual ([int]$truncated.TotalCount) -Name 'Risky-rule display keeps the full match count'
+Assert-Equal -Expected 12 -Actual @($truncated.Shown).Count -Name 'Risky-rule display shows at most 12 detailed rules'
+Assert-Equal -Expected 8 -Actual ([int]$truncated.OmittedCount) -Name 'Risky-rule display reports omitted remainder'
+$shortDisplay = Get-RiskyRdpRuleDisplayItems -Rules @($manyRules[0..2]) -Limit 12
+Assert-Equal -Expected 3 -Actual @($shortDisplay.Shown).Count -Name 'Short risky-rule lists are not truncated'
+Assert-Equal -Expected 0 -Actual ([int]$shortDisplay.OmittedCount) -Name 'Short risky-rule lists omit nothing'
+Assert-True -Condition ($menuSource -match 'Get-NetFirewallPortFilter') -Name 'Firewall inspection still reads port filters'
+Assert-True -Condition ($menuSource -match 'ConvertTo-FirewallFilterMap') -Name 'Firewall inspection builds bulk filter maps'
+Assert-True -Condition ($menuSource -match 'InstanceID') -Name 'Firewall inspection looks up filters by InstanceID'
+Assert-True -Condition ($menuSource -match '正在检查可能扩大 TCP 3389 暴露范围的入站防火墙规则') -Name 'Firewall inspection prints a progress line'
+Assert-True -Condition ($menuSource -match '其余 \{0\} 条省略') -Name 'Firewall inspection truncates long risky-rule lists'
 
 $defaultOutFile = Join-Path -Path ([System.IO.Path]::GetTempPath()) -ChildPath ('rdpqa-menu-' + [guid]::NewGuid().ToString('N') + '.txt')
 $defaultErrFile = $defaultOutFile + '.err'
