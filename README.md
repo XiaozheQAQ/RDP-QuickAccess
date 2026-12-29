@@ -2,7 +2,7 @@
 
 Windows 10/11 局域网 RDP 一键配置、状态检查和生命周期管理工具。
 
-当前代码基线：**1.3.2**（含编号交互菜单、`scripts/` 单次入口、并发操作锁、提权退出码回传、受管账户密码策略加固、状态快照兼容检查，以及 Linux/Windows 自动验证）。
+当前代码基线：**1.3.3**（含编号交互菜单、`scripts/` 单次入口、并发操作锁、提权退出码回传、受管账户密码策略加固、3389 风险规则范围过滤与批量防火墙检查、状态快照兼容检查，以及 Linux/Windows 自动验证）。
 
 - 发布下载：<https://github.com/XiaozheQAQ/Enable-RDP/releases>
 - 变更记录：[CHANGELOG.md](CHANGELOG.md)
@@ -21,6 +21,7 @@ Windows 10/11 局域网 RDP 一键配置、状态检查和生命周期管理工�
 - 只读状态检查。
 - 按快照完整恢复运行前配置。
 - 默认编号交互菜单：运行 `RDP-QuickAccess.bat` 后输入数字执行对应操作，无需逐个点击 BAT。
+- 开启和状态检查会提示可能匹配 RDP / TermService 的过宽 3389 入站规则；无关应用程序或商店应用规则不会被误报。
 - `scripts/` 中保留单次操作 BAT，所有业务逻辑仍集中在 `RDP-QuickAccess.ps1`。
 - 同一时间只允许一个修改类操作实例，避免并发改写账户、防火墙或状态快照。只读 `-Status` / `-Help` 不占用该锁。
 
@@ -147,6 +148,8 @@ Windows 10/11 局域网 RDP 一键配置、状态检查和生命周期管理工�
 - 不添加 UDP、不关闭防火墙、不修改默认策略。
 - 不自动修改网络配置文件类型。
 - Public 支持要求当前活动 Public 防火墙已启用；工具不会自动开启防火墙。
+- 风险提示只检查入站允许规则中，程序范围为 `Any` / `System` / `svchost.exe`、服务范围为 `Any` / `TermService`、且没有无关 UWP 包限定的规则。
+- `LocalPort=3389` 与 `LocalPort=Any` 会分开说明；详细列表最多显示 12 条，其余汇总省略。
 
 `LocalSubnet` 只限制来源网段，不等于“只有我的设备”。同一局域网或 Public Wi-Fi 上的其他设备仍可能访问 TCP 3389。不同路由网段、VPN、CGNAT、路由器 NAT、客户端隔离或 ACL 不保证可达。
 
@@ -243,7 +246,7 @@ pwsh -File tests/Invoke-Tests.ps1
 powershell -File tests/Invoke-Tests.ps1
 ```
 
-这些检查不修改 Windows 账户、防火墙或注册表。在非提升的 Windows 桌面上，测试不会启动默认 `RDP-QuickAccess.bat`，以免弹出 UAC 并挂起；已提升的 Windows CI 仍会覆盖该路径。真实 Enable / Disable / Restore 仍需在 Windows 10/11 管理员环境中验证。
+这些检查不修改 Windows 账户、防火墙或注册表，并覆盖 3389 风险规则范围过滤、过宽规则列表截断、控制台输入缓冲清理，以及空/无效菜单选项处理。在非提升的 Windows 桌面上，测试不会启动默认 `RDP-QuickAccess.bat`，以免弹出 UAC 并挂起；已提升的 Windows CI 仍会覆盖该路径。真实 Enable / Disable / Restore 仍需在 Windows 10/11 管理员环境中验证。
 
 ## 安全说明
 
