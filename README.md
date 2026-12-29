@@ -2,7 +2,7 @@
 
 Windows 10/11 局域网 RDP 一键配置、状态检查和生命周期管理工具。
 
-当前代码基线：**1.3.1**（含编号交互菜单、`scripts/` 单次入口、并发操作锁、提权退出码回传、受管账户密码策略加固、状态快照兼容检查，以及 Linux/Windows 自动验证）。
+当前代码基线：**1.3.2**（含编号交互菜单、`scripts/` 单次入口、并发操作锁、提权退出码回传、受管账户密码策略加固、状态快照兼容检查，以及 Linux/Windows 自动验证）。
 
 - 发布下载：<https://github.com/XiaozheQAQ/Enable-RDP/releases>
 - 变更记录：[CHANGELOG.md](CHANGELOG.md)
@@ -154,7 +154,7 @@ Windows 10/11 局域网 RDP 一键配置、状态检查和生命周期管理工�
 
 - 账户固定为 `rdp_access`，不是 Windows 主账户。
 - 密码为 24 位 CSPRNG 随机值，只在成功后显示一次，不保存、不写日志、不自动复制。
-- 受管账户要求密码、密码不过期，且不允许自行修改密码；密码只由本工具在启用时轮换。
+- 受管账户要求密码、密码不过期，且不允许自行修改密码；密码只由本工具在启用时轮换。创建账户后会显式清除 Windows `PASSWD_NOTREQD` 标志，避免 PowerShell `New-LocalUser` 留下“可不设密码”状态。
 - 账户不属于 Administrators；删除前如果发现，会先移除管理员成员资格。
 - 删除账户前检查 `quser`、登录会话和进程所属用户。
 - 存在活动/断开未注销会话时拒绝删除，不强制注销、不结束用户进程。
@@ -243,7 +243,7 @@ pwsh -File tests/Invoke-Tests.ps1
 powershell -File tests/Invoke-Tests.ps1
 ```
 
-这些检查不修改 Windows 账户、防火墙或注册表。真实 Enable / Disable / Restore 仍需在 Windows 10/11 管理员环境中验证。
+这些检查不修改 Windows 账户、防火墙或注册表。在非提升的 Windows 桌面上，测试不会启动默认 `RDP-QuickAccess.bat`，以免弹出 UAC 并挂起；已提升的 Windows CI 仍会覆盖该路径。真实 Enable / Disable / Restore 仍需在 Windows 10/11 管理员环境中验证。
 
 ## 安全说明
 
