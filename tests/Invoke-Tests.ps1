@@ -47,7 +47,7 @@ Assert-True -Condition ($testBytes.Length -ge 3 -and $testBytes[0] -eq 0xEF -and
 
 . $scriptPath
 
-Assert-Equal -Expected '1.3.3' -Actual $script:AppVersion -Name 'App version is 1.3.3'
+Assert-Equal -Expected '1.3.4' -Actual $script:AppVersion -Name 'App version is 1.3.4'
 Assert-True -Condition ([bool](Get-Command Test-RiskyRdpFirewallRule -ErrorAction SilentlyContinue)) -Name 'Test-RiskyRdpFirewallRule is defined'
 Assert-True -Condition ([bool](Get-Command Get-RiskyRdpRuleDisplayItems -ErrorAction SilentlyContinue)) -Name 'Get-RiskyRdpRuleDisplayItems is defined'
 Assert-True -Condition ([bool](Get-Command Clear-StaleConsoleInput -ErrorAction SilentlyContinue)) -Name 'Clear-StaleConsoleInput is defined'
@@ -127,7 +127,8 @@ Assert-True -Condition $tooShort -Name 'Passwords shorter than 24 are rejected'
 
 $hostExe = [System.Diagnostics.Process]::GetCurrentProcess().MainModule.FileName
 $helpOutput = & $hostExe -NoProfile -File $scriptPath -Help 2>&1 | Out-String
-Assert-True -Condition ($helpOutput -match '1\.3\.3') -Name 'Help output includes version 1.3.3'
+Assert-True -Condition ($helpOutput -match '1\.3\.4') -Name 'Help output includes version 1.3.4'
+Assert-True -Condition ($helpOutput -match '0\s+退出') -Name 'Help output lists 0 as Exit'
 Assert-True -Condition ($helpOutput -match 'RDP-Restore-Original\.bat') -Name 'Help output documents restore entry point'
 Assert-True -Condition ($helpOutput -match 'scripts\\RDP-Enable\.bat') -Name 'Help output documents scripts folder launchers'
 Assert-True -Condition ($helpOutput -match '编号交互菜单') -Name 'Help output documents the numbered interactive menu'
@@ -477,25 +478,35 @@ $expectedMenu = @{
     '5' = 'DisableAndDelete'
     '6' = 'RestoreOriginal'
     '7' = 'Help'
-    '8' = 'Exit'
+    '0' = 'Exit'
 }
-foreach ($number in @('1', '2', '3', '4', '5', '6', '7', '8')) {
+foreach ($number in @('1', '2', '3', '4', '5', '6', '7', '0')) {
     $resolved = Resolve-InteractiveMenuChoice -Choice $number
     Assert-True -Condition ([bool]$resolved.Valid) -Name "Menu choice $number is valid"
     Assert-Equal -Expected $expectedMenu[$number] -Actual $resolved.Action -Name "Menu choice $number maps to $($expectedMenu[$number])"
 }
+$exitItem = @($menuItems | Where-Object { $_.Action -eq 'Exit' })
+Assert-Equal -Expected 1 -Actual $exitItem.Count -Name 'Interactive menu has a single Exit item'
+Assert-Equal -Expected '0' -Actual ([string]$exitItem[0].Number) -Name 'Exit menu item uses 0'
+Assert-Equal -Expected '退出' -Actual ([string]$exitItem[0].Label) -Name 'Exit menu item label is 退出'
 $trimmed = Resolve-InteractiveMenuChoice -Choice '  2  '
 Assert-Equal -Expected 'Status' -Actual $trimmed.Action -Name 'Menu choice trimming maps padded 2 to Status'
+$trimmedExit = Resolve-InteractiveMenuChoice -Choice '  0  '
+Assert-Equal -Expected 'Exit' -Actual $trimmedExit.Action -Name 'Menu choice trimming maps padded 0 to Exit'
 $enableChoice = Resolve-InteractiveMenuChoice -Choice '1'
 Assert-True -Condition ([bool]$enableChoice.RequiresConfirmation) -Name 'Enable menu action requires confirmation'
 $statusChoice = Resolve-InteractiveMenuChoice -Choice '2'
 Assert-True -Condition (-not [bool]$statusChoice.RequiresConfirmation) -Name 'Status menu action does not require confirmation'
 $restoreChoice = Resolve-InteractiveMenuChoice -Choice '6'
 Assert-True -Condition ([bool]$restoreChoice.RequiresConfirmation) -Name 'Restore menu action requires confirmation'
-foreach ($badChoice in @('', '   ', '0', '9', '01', 'enable', '1 2', 'y')) {
+$exitChoice = Resolve-InteractiveMenuChoice -Choice '0'
+Assert-True -Condition (-not [bool]$exitChoice.RequiresConfirmation) -Name 'Exit menu action does not require confirmation'
+foreach ($badChoice in @('', '   ', '8', '00', '9', '01', 'enable', '1 2', 'y')) {
     $invalid = Resolve-InteractiveMenuChoice -Choice $badChoice
     Assert-True -Condition (-not [bool]$invalid.Valid) -Name "Invalid menu choice '$badChoice' is rejected"
     Assert-True -Condition (-not [string]::IsNullOrWhiteSpace([string]$invalid.Message)) -Name "Invalid menu choice '$badChoice' returns a message"
+    Assert-True -Condition ([string]$invalid.Message -match '1-7') -Name "Invalid menu choice '$badChoice' mentions 1-7"
+    Assert-True -Condition ([string]$invalid.Message -match '0') -Name "Invalid menu choice '$badChoice' mentions 0"
 }
 Assert-True -Condition (Test-AffirmativeAnswer -Answer 'y') -Name 'Confirmation accepts y'
 Assert-True -Condition (Test-AffirmativeAnswer -Answer ' YES ') -Name 'Confirmation accepts YES'
