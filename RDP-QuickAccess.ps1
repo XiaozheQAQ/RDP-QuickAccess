@@ -135,6 +135,7 @@ function Write-Failure {
     Write-Host ('=' * 40) -ForegroundColor Red
     Write-Host '       RDP QUICK ACCESS - FAILED' -ForegroundColor Red
     Write-Host ('=' * 40) -ForegroundColor Red
+    Write-Host ("版本：{0}" -f $script:AppVersion) -ForegroundColor DarkGray
     Write-Host '状态：未完成 / 配置失败' -ForegroundColor Red
     Write-Host ''
     Write-Host '原因：' -ForegroundColor Yellow
@@ -348,6 +349,23 @@ function Test-RdpHostSupport {
 # 注册表、组策略和 TermService
 # ---------------------------------------------------------------------------
 
+function Set-RdpRegistryDword {
+    param(
+        [Parameter(Mandatory = $true)][string]$Path,
+        [Parameter(Mandatory = $true)][string]$Name,
+        [Parameter(Mandatory = $true)][int]$Value
+    )
+    Set-ItemProperty -LiteralPath $Path -Name $Name -Value $Value -Type DWord -ErrorAction Stop
+}
+
+function Remove-RdpRegistryValue {
+    param(
+        [Parameter(Mandatory = $true)][string]$Path,
+        [Parameter(Mandatory = $true)][string]$Name
+    )
+    Remove-ItemProperty -LiteralPath $Path -Name $Name -ErrorAction Stop
+}
+
 function Get-RegistryValueInfo {
     param(
         [Parameter(Mandatory = $true)][string]$Path,
@@ -458,13 +476,13 @@ function Set-RdpRegistryEnabled {
     }
 
     # 先强制 NLA，再启用 RDP，避免出现“已开启 RDP 但 NLA 尚未生效”的窗口。
-    Set-ItemProperty -LiteralPath $script:RdpTcpKey -Name 'UserAuthentication' -Value 1 -Type DWord -ErrorAction Stop
+    Set-RdpRegistryDword -Path $script:RdpTcpKey -Name 'UserAuthentication' -Value 1
     $nlaCheck = Get-RdpRegistryState
     if (-not $nlaCheck.NlaEnabled) {
         throw '写入 UserAuthentication=1 后验证失败，NLA 仍未启用。'
     }
 
-    Set-ItemProperty -LiteralPath $script:TsKey -Name 'fDenyTSConnections' -Value 0 -Type DWord -ErrorAction Stop
+    Set-RdpRegistryDword -Path $script:TsKey -Name 'fDenyTSConnections' -Value 0
     $after = Get-RdpRegistryState
     if (-not $after.RdpEnabled) {
         throw '写入 fDenyTSConnections=0 后验证失败，RDP 仍未启用。'
@@ -676,6 +694,9 @@ function Read-StateFile {
 
     try {
         $raw = [System.IO.File]::ReadAllText($script:StatePath, [System.Text.Encoding]::UTF8)
+        if ($raw.Length -gt 0 -and [int][char]$raw[0] -eq 0xFEFF) {
+            $raw = $raw.Substring(1)
+        }
         if ([string]::IsNullOrWhiteSpace($raw)) {
             throw '状态文件为空'
         }
@@ -2236,11 +2257,96 @@ function Invoke-Status {
     if ($riskCount -eq 0) {
         Write-Ok '未发现需要特别提示的风险项。'
     }
+
+    Write-Section '建议操作'
+    $nextActions = @(Get-StatusNextActions -RdpEnabled ([bool]$rdp.RdpEnabled) -AccountExists ([bool]$account.Exists) -AccountManaged ([bool]$account.DescriptionMatches) -RuleOk $ruleOk -HasSnapshot ($null -ne $state) -Supported ([bool]$support.Supported))
+    foreach ($action in $nextActions) {
+        Write-Host ("  - {0}" -f $action) -ForegroundColor Gray
+    }
+}
+
+function Get-StatusNextActions {
+    param(
+        [bool]$RdpEnabled,
+        [bool]$AccountExists,
+        [bool]$AccountManaged,
+        [bool]$RuleOk,
+        [bool]$HasSnapshot,
+        [bool]$Supported
+    )
+
+    $actions = New-Object -TypeName 'System.Collections.Generic.List[string]'
+    if (-not $Supported) {
+        $actions.Add('当前系统不支持作为 RDP Host，请改用 Windows 10/11 专业版、企业版或教育版。')
+    }
+    if (-not $RdpEnabled) {
+        $actions.Add('如需开启局域网 RDP，请运行 RDP-Enable.bat。')
+    } else {
+        if (-not $RuleOk) {
+            $actions.Add('本工具防火墙规则不完整，可重新运行 RDP-Enable.bat 修复。')
+        }
+        $actions.Add('如需关闭新的 RDP 连接但保留账户，请运行 RDP-Disable.bat。')
+    }
+    if ($AccountExists -and $AccountManaged) {
+        $actions.Add('专用账户仍保留；删除请先注销其会话，再运行 RDP-Delete-Account.bat。')
+    }
+    if ($HasSnapshot) {
+        $actions.Add('如需恢复运行前配置，请运行 RDP-Restore-Original.bat。')
+    } elseif ($RdpEnabled -or $AccountExists) {
+        $actions.Add('当前没有状态快照；完整恢复可能无法还原最初的 RDP 注册表值。')
+    }
+    if ($actions.Count -eq 0) {
+        $actions.Add('当前无需额外操作。')
+    }
+    return $actions.ToArray()
 }
 
 # ---------------------------------------------------------------------------
 # 关闭流程
 # ---------------------------------------------------------------------------
+
+function Get-RdpRegistryRestoreDecision {
+    param(
+        [bool]$SnapshotExists,
+        $SnapshotValue,
+        [bool]$CurrentExists,
+        $CurrentValue,
+        [int]$AppliedValue
+    )
+
+    if ($SnapshotExists) {
+        if ($CurrentExists -and [int]$CurrentValue -eq [int]$SnapshotValue) {
+            return [pscustomobject]@{
+                Action  = 'AlreadyOriginal'
+                Message = "当前已是运行前状态（$([int]$SnapshotValue)），无需恢复。"
+            }
+        }
+    } elseif (-not $CurrentExists) {
+        return [pscustomobject]@{
+            Action  = 'AlreadyOriginal'
+            Message = '当前已是运行前状态（值不存在），无需恢复。'
+        }
+    }
+
+    if ((-not $CurrentExists) -or [int]$CurrentValue -ne $AppliedValue) {
+        return [pscustomobject]@{
+            Action  = 'Skipped'
+            Message = '当前值与快照和本工具最新写入值都不同，可能已被管理员修改；未覆盖。'
+        }
+    }
+
+    if ($SnapshotExists) {
+        return [pscustomobject]@{
+            Action  = 'RestoreValue'
+            Message = "已恢复为运行前的值 $([int]$SnapshotValue)。"
+        }
+    }
+
+    return [pscustomobject]@{
+        Action  = 'RemoveValue'
+        Message = '已删除运行前不存在的注册表值。'
+    }
+}
 
 function Restore-RdpRegistryValue {
     param(
@@ -2268,54 +2374,49 @@ function Restore-RdpRegistryValue {
         $currentValue = [int]$current.Value
     }
 
-    if ($snapshotExists) {
-        if ($currentExists -and $currentValue -eq $snapshotValue) {
+    $decision = Get-RdpRegistryRestoreDecision -SnapshotExists $snapshotExists -SnapshotValue $snapshotValue -CurrentExists $currentExists -CurrentValue $currentValue -AppliedValue $AppliedValue
+    switch ($decision.Action) {
+        'AlreadyOriginal' {
             return [pscustomobject]@{
                 Label   = $Label
                 Status  = 'AlreadyOriginal'
-                Message = "当前已是运行前状态（$snapshotValue），无需恢复。"
+                Message = $decision.Message
             }
         }
-    } else {
-        if (-not $currentExists) {
+        'Skipped' {
             return [pscustomobject]@{
                 Label   = $Label
-                Status  = 'AlreadyOriginal'
-                Message = '当前已是运行前状态（值不存在），无需恢复。'
+                Status  = 'Skipped'
+                Message = $decision.Message
             }
         }
-    }
-
-    if ((-not $currentExists) -or $currentValue -ne $AppliedValue) {
-        return [pscustomobject]@{
-            Label   = $Label
-            Status  = 'Skipped'
-            Message = '当前值与快照和本工具最新写入值都不同，可能已被管理员修改；未覆盖。'
+        'RestoreValue' {
+            Set-RdpRegistryDword -Path $Path -Name $Name -Value $snapshotValue
+            $after = Get-RegistryValueInfo -Path $Path -Name $Name
+            if (-not [bool]$after.Exists -or [int]$after.Value -ne $snapshotValue) {
+                throw "$Label 恢复后验证失败。"
+            }
+            return [pscustomobject]@{
+                Label   = $Label
+                Status  = 'Restored'
+                Message = $decision.Message
+            }
         }
-    }
-
-    if ($snapshotExists) {
-        Set-ItemProperty -LiteralPath $Path -Name $Name -Value $snapshotValue -Type DWord -ErrorAction Stop
-        $after = Get-RegistryValueInfo -Path $Path -Name $Name
-        if (-not [bool]$after.Exists -or [int]$after.Value -ne $snapshotValue) {
-            throw "$Label 恢复后验证失败。"
+        'RemoveValue' {
+            Remove-RdpRegistryValue -Path $Path -Name $Name
+            $after = Get-RegistryValueInfo -Path $Path -Name $Name
+            if ([bool]$after.Exists) {
+                throw "$Label 删除后验证失败，值仍然存在。"
+            }
+            return [pscustomobject]@{
+                Label   = $Label
+                Status  = 'Restored'
+                Message = $decision.Message
+            }
         }
-        return [pscustomobject]@{
-            Label   = $Label
-            Status  = 'Restored'
-            Message = "已恢复为运行前的值 $snapshotValue。"
+        default {
+            throw "$Label 的恢复决策无效：$($decision.Action)"
         }
-    }
-
-    Remove-ItemProperty -LiteralPath $Path -Name $Name -ErrorAction Stop
-    $after = Get-RegistryValueInfo -Path $Path -Name $Name
-    if ([bool]$after.Exists) {
-        throw "$Label 删除后验证失败，值仍然存在。"
-    }
-    return [pscustomobject]@{
-        Label   = $Label
-        Status  = 'Restored'
-        Message = '已删除运行前不存在的注册表值。'
     }
 }
 
@@ -2382,42 +2483,58 @@ function Restore-RdpRegistryState {
     return $results.ToArray()
 }
 
-function Restore-TermServiceStartup {
-    param($State)
+function Get-TermServiceRestoreDecision {
+    param(
+        [bool]$StartupTypeChanged,
+        [string]$TargetStartType,
+        [bool]$ServiceExists,
+        [string]$CurrentStartType
+    )
 
-    if (-not [bool]$State.TermService.StartupTypeChanged) {
+    if (-not $StartupTypeChanged) {
         return [pscustomobject]@{
             Status  = 'NoChange'
             Message = 'TermService 启动类型未被本工具修改。'
         }
     }
-
-    $target = [string]$State.TermService.StartupTypeBefore
-    if ($target -notin @('Automatic', 'Manual', 'Disabled')) {
+    if ($TargetStartType -notin @('Automatic', 'Manual', 'Disabled')) {
         return [pscustomobject]@{
             Status  = 'Error'
-            Message = "快照中的 TermService 启动类型无效：$target"
+            Message = "快照中的 TermService 启动类型无效：$TargetStartType"
         }
     }
-
-    $current = Get-TermServiceInfo
-    if (-not $current.Exists) {
+    if (-not $ServiceExists) {
         return [pscustomobject]@{
             Status  = 'Error'
             Message = 'TermService 不存在，无法恢复启动类型。'
         }
     }
-    if ($current.StartType -eq $target) {
+    if ($CurrentStartType -eq $TargetStartType) {
         return [pscustomobject]@{
             Status  = 'AlreadyOriginal'
-            Message = "当前启动类型已是 $target，无需恢复。"
+            Message = "当前启动类型已是 $TargetStartType，无需恢复。"
         }
     }
-    if ($current.StartType -ne 'Manual') {
+    if ($CurrentStartType -ne 'Manual') {
         return [pscustomobject]@{
             Status  = 'Skipped'
-            Message = "当前启动类型为 $($current.StartType)，不是本工具设置的 Manual，可能已被管理员修改；未覆盖。"
+            Message = "当前启动类型为 $CurrentStartType，不是本工具设置的 Manual，可能已被管理员修改；未覆盖。"
         }
+    }
+    return [pscustomobject]@{
+        Status  = 'Restore'
+        Message = "将恢复为 $TargetStartType。"
+    }
+}
+
+function Restore-TermServiceStartup {
+    param($State)
+
+    $target = [string]$State.TermService.StartupTypeBefore
+    $current = Get-TermServiceInfo
+    $decision = Get-TermServiceRestoreDecision -StartupTypeChanged ([bool]$State.TermService.StartupTypeChanged) -TargetStartType $target -ServiceExists ([bool]$current.Exists) -CurrentStartType ([string]$current.StartType)
+    if ($decision.Status -ne 'Restore') {
+        return $decision
     }
 
     Set-Service -Name 'TermService' -StartupType $target -ErrorAction Stop
@@ -2554,7 +2671,7 @@ function Invoke-DisableRdpCore {
     }
 
     try {
-        Set-ItemProperty -LiteralPath $script:TsKey -Name 'fDenyTSConnections' -Value 1 -Type DWord -ErrorAction Stop
+        Set-RdpRegistryDword -Path $script:TsKey -Name 'fDenyTSConnections' -Value 1
         $after = Get-RdpRegistryState
         if (-not [bool]$after.Deny.Exists -or [int]$after.Deny.Value -ne 1) {
             throw '写入 fDenyTSConnections=1 后验证失败。'

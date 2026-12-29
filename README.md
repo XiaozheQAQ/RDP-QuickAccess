@@ -2,9 +2,10 @@
 
 Windows 10/11 局域网 RDP 一键配置、状态检查和生命周期管理工具。
 
-当前代码基线：**1.3**（含并发操作锁、提权退出码回传、受管账户密码策略加固，以及可重复的静态/单元检查）。
+当前代码基线：**1.3**（含并发操作锁、提权退出码回传、受管账户密码策略加固、状态快照兼容检查，以及 Linux/Windows 自动验证）。
 
 - 发布下载：<https://github.com/XiaozheQAQ/Enable-RDP/releases>
+- 变更记录：[CHANGELOG.md](CHANGELOG.md)
 - 生命周期审计报告：[RDP-QuickAccess-1.2-Lifecycle-Audit.md](RDP-QuickAccess-1.2-Lifecycle-Audit.md)
 
 > 本项目面向**可信局域网**。它不是公网 RDP 暴露工具，也不会修改路由器、UPnP 或端口映射。
@@ -98,6 +99,7 @@ Windows 10/11 局域网 RDP 一键配置、状态检查和生命周期管理工�
 只读显示：
 
 - 工具版本、Windows 版本、RDP、NLA、Listener、TermService。
+- 根据当前状态给出的下一步建议操作。
 - 当前活动网络配置文件、三种防火墙 Profile。
 - 受管规则、TCP 3389、LocalSubnet、三 Profile 属性。
 - 账户存在、启用、Remote Desktop Users、Administrators、是否允许自行改密。
@@ -204,13 +206,15 @@ RDP-Disable-And-Delete.bat          关闭并删除
 RDP-Status.bat                      只读状态
 RDP-Restore-Original.bat            完整恢复
 RDP-QuickAccess-1.2-Lifecycle-Audit.md  生命周期审计报告
-tests/Invoke-Tests.ps1              语法、纯函数和入口脚本检查
+CHANGELOG.md                        版本变更记录
+tests/Invoke-Tests.ps1              语法、纯函数、快照兼容和入口脚本检查
 ```
 
 本地可运行：
 
 ```text
 pwsh -File tests/Invoke-Tests.ps1
+powershell -File tests/Invoke-Tests.ps1
 ```
 
 这些检查不修改 Windows 账户、防火墙或注册表。真实 Enable / Disable / Restore 仍需在 Windows 10/11 管理员环境中验证。
