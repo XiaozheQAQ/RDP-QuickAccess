@@ -1,13 +1,14 @@
 @echo off
 setlocal EnableExtensions
 chcp 65001 >nul 2>&1
-title RDP Quick Access - Disable and Delete
+title RDP Quick Access - Disable
 
 set "SCRIPT_DIR=%~dp0"
-set "PS_SCRIPT=%SCRIPT_DIR%RDP-QuickAccess.ps1"
+for %%I in ("%SCRIPT_DIR%..") do set "ROOT_DIR=%%~fI"
+set "PS_SCRIPT=%ROOT_DIR%\RDP-QuickAccess.ps1"
 
 if not exist "%PS_SCRIPT%" (
-    echo [ERROR] RDP-QuickAccess.ps1 was not found next to this file.
+    echo [ERROR] RDP-QuickAccess.ps1 was not found in the parent directory.
     echo Expected path: "%PS_SCRIPT%"
     echo.
     if not "%RDPQA_NOPAUSE%"=="1" pause
@@ -21,7 +22,7 @@ if defined PROCESSOR_ARCHITEW6432 (
     )
 )
 
-set "TARGET_ARG=-DisableAndDelete"
+set "TARGET_ARG=-DisableRdp"
 set "RDPQA_SELF=%~f0"
 set "RDPQA_ARGS="
 

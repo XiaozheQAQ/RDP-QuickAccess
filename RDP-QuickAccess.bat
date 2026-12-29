@@ -23,19 +23,34 @@ if defined PROCESSOR_ARCHITEW6432 (
 
 rem Only the documented single-switch modes are accepted. This also prevents
 rem untrusted argument text from being forwarded into the elevated command line.
-set "PASS_ARGS="
+rem No arguments opens the interactive numbered menu.
+set "PASS_ARGS=-Menu"
 if "%~1"=="" goto :args_ok
 if not "%~2"=="" goto :bad_args
 if /i "%~1"=="/?" goto :arg_help
 if /i "%~1"=="-?" goto :arg_help
 if /i "%~1"=="-h" goto :arg_help
 if /i "%~1"=="-Help" goto :arg_help
+if /i "%~1"=="-Menu" goto :arg_menu
+if /i "%~1"=="-Enable" goto :arg_enable
 if /i "%~1"=="-Status" goto :arg_status
 if /i "%~1"=="-Disable" goto :arg_disable
+if /i "%~1"=="-DisableRdp" goto :arg_disablerdp
+if /i "%~1"=="-DeleteAccount" goto :arg_deleteaccount
+if /i "%~1"=="-DisableAndDelete" goto :arg_disableanddelete
+if /i "%~1"=="-RestoreOriginal" goto :arg_restore
 goto :bad_args
 
 :arg_help
 set "PASS_ARGS=-Help"
+goto :args_ok
+
+:arg_menu
+set "PASS_ARGS=-Menu"
+goto :args_ok
+
+:arg_enable
+set "PASS_ARGS=-Enable"
 goto :args_ok
 
 :arg_status
@@ -46,9 +61,25 @@ goto :args_ok
 set "PASS_ARGS=-Disable"
 goto :args_ok
 
+:arg_disablerdp
+set "PASS_ARGS=-DisableRdp"
+goto :args_ok
+
+:arg_deleteaccount
+set "PASS_ARGS=-DeleteAccount"
+goto :args_ok
+
+:arg_disableanddelete
+set "PASS_ARGS=-DisableAndDelete"
+goto :args_ok
+
+:arg_restore
+set "PASS_ARGS=-RestoreOriginal"
+goto :args_ok
+
 :bad_args
 echo [ERROR] Unsupported or too many arguments.
-echo Supported arguments: -Status, -Disable, -Help
+echo Supported arguments: -Enable, -Status, -Disable, -DisableRdp, -DeleteAccount, -DisableAndDelete, -RestoreOriginal, -Help, -Menu
 echo.
 if not "%RDPQA_NOPAUSE%"=="1" pause
 exit /b 2

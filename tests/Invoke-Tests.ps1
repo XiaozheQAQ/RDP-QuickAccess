@@ -47,7 +47,10 @@ Assert-True -Condition ($testBytes.Length -ge 3 -and $testBytes[0] -eq 0xEF -and
 
 . $scriptPath
 
-Assert-Equal -Expected '1.3' -Actual $script:AppVersion -Name 'App version is 1.3'
+Assert-Equal -Expected '1.3.1' -Actual $script:AppVersion -Name 'App version is 1.3.1'
+Assert-True -Condition ([bool](Get-Command Get-InteractiveMenuItems -ErrorAction SilentlyContinue)) -Name 'Get-InteractiveMenuItems is defined'
+Assert-True -Condition ([bool](Get-Command Resolve-InteractiveMenuChoice -ErrorAction SilentlyContinue)) -Name 'Resolve-InteractiveMenuChoice is defined'
+Assert-True -Condition ([bool](Get-Command Invoke-InteractiveMenu -ErrorAction SilentlyContinue)) -Name 'Invoke-InteractiveMenu is defined'
 Assert-True -Condition ([bool](Get-Command Enter-OperationLock -ErrorAction SilentlyContinue)) -Name 'Enter-OperationLock is defined'
 Assert-True -Condition ([bool](Get-Command Exit-OperationLock -ErrorAction SilentlyContinue)) -Name 'Exit-OperationLock is defined'
 
@@ -120,8 +123,10 @@ Assert-True -Condition $tooShort -Name 'Passwords shorter than 24 are rejected'
 
 $hostExe = [System.Diagnostics.Process]::GetCurrentProcess().MainModule.FileName
 $helpOutput = & $hostExe -NoProfile -File $scriptPath -Help 2>&1 | Out-String
-Assert-True -Condition ($helpOutput -match '1\.3') -Name 'Help output includes version 1.3'
+Assert-True -Condition ($helpOutput -match '1\.3\.1') -Name 'Help output includes version 1.3.1'
 Assert-True -Condition ($helpOutput -match 'RDP-Restore-Original\.bat') -Name 'Help output documents restore entry point'
+Assert-True -Condition ($helpOutput -match 'scripts\\RDP-Enable\.bat') -Name 'Help output documents scripts folder launchers'
+Assert-True -Condition ($helpOutput -match '编号交互菜单') -Name 'Help output documents the numbered interactive menu'
 Assert-True -Condition ($helpOutput -match '禁止自行修改密码') -Name 'Help output documents password-change restriction'
 
 $multiModeFailed = $false
@@ -133,8 +138,8 @@ try {
 }
 Assert-True -Condition $multiModeFailed -Name 'Multiple operation switches are rejected'
 
-$batFiles = @(
-    'RDP-QuickAccess.bat',
+$rootBatFiles = @('RDP-QuickAccess.bat')
+$scriptBatFiles = @(
     'RDP-Enable.bat',
     'RDP-Disable.bat',
     'RDP-Delete-Account.bat',
@@ -142,13 +147,26 @@ $batFiles = @(
     'RDP-Status.bat',
     'RDP-Restore-Original.bat'
 )
-foreach ($batName in $batFiles) {
-    $batPath = Join-Path $root $batName
-    $text = [System.IO.File]::ReadAllText($batPath)
-    Assert-True -Condition ($text.Contains("`r`n")) -Name "$batName uses CRLF"
-    Assert-True -Condition ($text -match '-Wait -PassThru') -Name "$batName waits for the elevated process"
-    Assert-True -Condition ($text -match 'exit 1223') -Name "$batName reports elevation failure separately"
-    Assert-True -Condition ($text -match 'RDPQA_NOPAUSE') -Name "$batName honors RDPQA_NOPAUSE"
+Assert-True -Condition (Test-Path -LiteralPath (Join-Path $root 'scripts')) -Name 'scripts directory is present'
+foreach ($batName in $scriptBatFiles) {
+    Assert-True -Condition (-not (Test-Path -LiteralPath (Join-Path $root $batName))) -Name "$batName is not left in the repository root"
+    Assert-True -Condition (Test-Path -LiteralPath (Join-Path (Join-Path $root 'scripts') $batName)) -Name "scripts/$batName is present"
+}
+
+$batFiles = @()
+foreach ($batName in $rootBatFiles) {
+    $batFiles += [pscustomobject]@{ Name = $batName; Path = (Join-Path $root $batName) }
+}
+foreach ($batName in $scriptBatFiles) {
+    $batFiles += [pscustomobject]@{ Name = "scripts/$batName"; Path = (Join-Path (Join-Path $root 'scripts') $batName) }
+}
+foreach ($bat in $batFiles) {
+    $text = [System.IO.File]::ReadAllText($bat.Path)
+    Assert-True -Condition ($text.Contains("`r`n")) -Name "$($bat.Name) uses CRLF"
+    Assert-True -Condition ($text -match '-Wait -PassThru') -Name "$($bat.Name) waits for the elevated process"
+    Assert-True -Condition ($text -match 'exit 1223') -Name "$($bat.Name) reports elevation failure separately"
+    Assert-True -Condition ($text -match 'RDPQA_NOPAUSE') -Name "$($bat.Name) honors RDPQA_NOPAUSE"
+    Assert-True -Condition ($text -match 'exit /b %RC%') -Name "$($bat.Name) returns the elevated process exit code"
 }
 
 $source = [System.IO.File]::ReadAllText($scriptPath)
@@ -368,16 +386,74 @@ $batTargets = @{
     'RDP-Restore-Original.bat' = '-RestoreOriginal'
 }
 foreach ($batName in $batTargets.Keys) {
-    $batText = [System.IO.File]::ReadAllText((Join-Path $root $batName))
-    Assert-True -Condition ($batText -match [regex]::Escape(('set "TARGET_ARG={0}"' -f $batTargets[$batName]))) -Name "$batName targets $($batTargets[$batName])"
-    Assert-True -Condition ($batText -match 'exit /b %RC%') -Name "$batName returns the operation exit code"
+    $batText = [System.IO.File]::ReadAllText((Join-Path (Join-Path $root 'scripts') $batName))
+    Assert-True -Condition ($batText -match [regex]::Escape(('set "TARGET_ARG={0}"' -f $batTargets[$batName]))) -Name "scripts/$batName targets $($batTargets[$batName])"
+    Assert-True -Condition ($batText -match '%%~fI') -Name "scripts/$batName resolves the parent directory to a full path"
+    Assert-True -Condition ($batText -match [regex]::Escape('%ROOT_DIR%\RDP-QuickAccess.ps1')) -Name "scripts/$batName loads RDP-QuickAccess.ps1 from the parent directory"
+    Assert-True -Condition ($batText -match 'exit /b %RC%') -Name "scripts/$batName returns the operation exit code"
 }
 
 $legacyBat = [System.IO.File]::ReadAllText((Join-Path $root 'RDP-QuickAccess.bat'))
-Assert-True -Condition ($legacyBat -match 'PASS_ARGS=-Help') -Name 'Legacy BAT maps help switches'
-Assert-True -Condition ($legacyBat -match 'PASS_ARGS=-Disable') -Name 'Legacy BAT maps -Disable to restore compatibility switch'
-Assert-True -Condition ($legacyBat -match 'exit /b 2') -Name 'Legacy BAT returns exit code 2 for bad arguments'
+Assert-True -Condition ($legacyBat -match 'PASS_ARGS=-Help') -Name 'Root BAT maps help switches'
+Assert-True -Condition ($legacyBat -match 'PASS_ARGS=-Disable') -Name 'Root BAT maps -Disable to restore compatibility switch'
+Assert-True -Condition ($legacyBat -match 'PASS_ARGS=-Menu') -Name 'Root BAT opens the interactive menu by default'
+Assert-True -Condition ($legacyBat -match 'PASS_ARGS=-Enable') -Name 'Root BAT maps -Enable'
+Assert-True -Condition ($legacyBat -match 'PASS_ARGS=-DisableRdp') -Name 'Root BAT maps -DisableRdp'
+Assert-True -Condition ($legacyBat -match 'PASS_ARGS=-DeleteAccount') -Name 'Root BAT maps -DeleteAccount'
+Assert-True -Condition ($legacyBat -match 'PASS_ARGS=-DisableAndDelete') -Name 'Root BAT maps -DisableAndDelete'
+Assert-True -Condition ($legacyBat -match 'PASS_ARGS=-RestoreOriginal') -Name 'Root BAT maps -RestoreOriginal'
+Assert-True -Condition ($legacyBat -match 'PASS_ARGS=-Status') -Name 'Root BAT maps -Status'
+Assert-True -Condition ($legacyBat -match 'if /i "%PASS_ARGS%"=="-Help" goto :run') -Name 'Root BAT skips elevation for -Help'
+Assert-True -Condition ($legacyBat -match 'exit /b 2') -Name 'Root BAT returns exit code 2 for bad arguments'
 Assert-True -Condition (Test-Path -LiteralPath (Join-Path $root 'CHANGELOG.md')) -Name 'CHANGELOG.md is present'
+
+$menuItems = @(Get-InteractiveMenuItems)
+Assert-Equal -Expected 8 -Actual $menuItems.Count -Name 'Interactive menu exposes 8 numbered actions'
+$expectedMenu = @{
+    '1' = 'Enable'
+    '2' = 'Status'
+    '3' = 'DisableRdp'
+    '4' = 'DeleteAccount'
+    '5' = 'DisableAndDelete'
+    '6' = 'RestoreOriginal'
+    '7' = 'Help'
+    '8' = 'Exit'
+}
+foreach ($number in @('1', '2', '3', '4', '5', '6', '7', '8')) {
+    $resolved = Resolve-InteractiveMenuChoice -Choice $number
+    Assert-True -Condition ([bool]$resolved.Valid) -Name "Menu choice $number is valid"
+    Assert-Equal -Expected $expectedMenu[$number] -Actual $resolved.Action -Name "Menu choice $number maps to $($expectedMenu[$number])"
+}
+$trimmed = Resolve-InteractiveMenuChoice -Choice '  2  '
+Assert-Equal -Expected 'Status' -Actual $trimmed.Action -Name 'Menu choice trimming maps padded 2 to Status'
+$enableChoice = Resolve-InteractiveMenuChoice -Choice '1'
+Assert-True -Condition ([bool]$enableChoice.RequiresConfirmation) -Name 'Enable menu action requires confirmation'
+$statusChoice = Resolve-InteractiveMenuChoice -Choice '2'
+Assert-True -Condition (-not [bool]$statusChoice.RequiresConfirmation) -Name 'Status menu action does not require confirmation'
+$restoreChoice = Resolve-InteractiveMenuChoice -Choice '6'
+Assert-True -Condition ([bool]$restoreChoice.RequiresConfirmation) -Name 'Restore menu action requires confirmation'
+foreach ($badChoice in @('', '   ', '0', '9', '01', 'enable', '1 2', 'y')) {
+    $invalid = Resolve-InteractiveMenuChoice -Choice $badChoice
+    Assert-True -Condition (-not [bool]$invalid.Valid) -Name "Invalid menu choice '$badChoice' is rejected"
+    Assert-True -Condition (-not [string]::IsNullOrWhiteSpace([string]$invalid.Message)) -Name "Invalid menu choice '$badChoice' returns a message"
+}
+Assert-True -Condition (Test-AffirmativeAnswer -Answer 'y') -Name 'Confirmation accepts y'
+Assert-True -Condition (Test-AffirmativeAnswer -Answer ' YES ') -Name 'Confirmation accepts YES'
+Assert-True -Condition (Test-AffirmativeAnswer -Answer '是') -Name 'Confirmation accepts 是'
+Assert-True -Condition (-not (Test-AffirmativeAnswer -Answer 'n')) -Name 'Confirmation rejects n'
+Assert-True -Condition (-not (Test-AffirmativeAnswer -Answer '')) -Name 'Confirmation rejects empty input'
+
+$defaultOutFile = Join-Path -Path ([System.IO.Path]::GetTempPath()) -ChildPath ('rdpqa-menu-' + [guid]::NewGuid().ToString('N') + '.txt')
+$defaultErrFile = $defaultOutFile + '.err'
+$defaultInFile = $defaultOutFile + '.in'
+[System.IO.File]::WriteAllText($defaultInFile, '')
+$defaultProc = Start-Process -FilePath $hostExe -ArgumentList @('-NoProfile', '-File', $scriptPath) -Wait -PassThru -NoNewWindow -RedirectStandardInput $defaultInFile -RedirectStandardOutput $defaultOutFile -RedirectStandardError $defaultErrFile
+$defaultMenuOutput = ''
+if (Test-Path -LiteralPath $defaultOutFile) { $defaultMenuOutput += [System.IO.File]::ReadAllText($defaultOutFile) }
+if (Test-Path -LiteralPath $defaultErrFile) { $defaultMenuOutput += [System.IO.File]::ReadAllText($defaultErrFile) }
+Remove-Item -LiteralPath $defaultOutFile, $defaultErrFile, $defaultInFile -Force -ErrorAction SilentlyContinue
+Assert-True -Condition ($defaultProc.ExitCode -ne 0) -Name 'Default invocation does not silently enable RDP'
+Assert-True -Condition ($defaultMenuOutput -match '交互菜单需要可输入的控制台|需要管理员权限|无法读取菜单输入') -Name 'Default invocation reports that the interactive menu cannot start unattended'
 
 if ($env:OS -eq 'Windows_NT') {
     $env:RDPQA_NOPAUSE = '1'
@@ -386,6 +462,16 @@ if ($env:OS -eq 'Windows_NT') {
     Assert-Equal -Expected 0 -Actual $helpProc.ExitCode -Name 'RDP-QuickAccess.bat -Help exits 0 without elevation'
     $badProc = Start-Process -FilePath $env:ComSpec -ArgumentList @('/c', ('"{0}" -Nope' -f $helpBat)) -Wait -PassThru -NoNewWindow
     Assert-Equal -Expected 2 -Actual $badProc.ExitCode -Name 'RDP-QuickAccess.bat rejects unsupported arguments with exit 2'
+    $tooManyProc = Start-Process -FilePath $env:ComSpec -ArgumentList @('/c', ('"{0}" -Status -Help' -f $helpBat)) -Wait -PassThru -NoNewWindow
+    Assert-Equal -Expected 2 -Actual $tooManyProc.ExitCode -Name 'RDP-QuickAccess.bat rejects too many arguments with exit 2'
+
+    $menuOutFile = Join-Path -Path ([System.IO.Path]::GetTempPath()) -ChildPath ('rdpqa-bat-menu-' + [guid]::NewGuid().ToString('N') + '.txt')
+    $menuErrFile = $menuOutFile + '.err'
+    $menuInFile = $menuOutFile + '.in'
+    [System.IO.File]::WriteAllText($menuInFile, '')
+    $menuProc = Start-Process -FilePath $env:ComSpec -ArgumentList @('/c', ('"{0}"' -f $helpBat)) -Wait -PassThru -NoNewWindow -RedirectStandardInput $menuInFile -RedirectStandardOutput $menuOutFile -RedirectStandardError $menuErrFile
+    Remove-Item -LiteralPath $menuOutFile, $menuErrFile, $menuInFile -Force -ErrorAction SilentlyContinue
+    Assert-True -Condition ($menuProc.ExitCode -ne 0) -Name 'Unelevated or unattended RDP-QuickAccess.bat default menu does not succeed silently'
 }
 
 Write-Host ''

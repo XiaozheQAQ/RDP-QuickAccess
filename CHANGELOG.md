@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.3.1
+
+- 默认入口改为编号交互菜单：直接运行 `RDP-QuickAccess.bat` 后输入数字即可执行开启、状态检查、关闭、删除账户、关闭并删除、恢复、帮助或退出。
+- 进入交互菜单时只请求一次管理员权限，同一会话中可连续执行多项操作。
+- 修改类菜单操作会先要求确认；无效输入会提示并返回菜单。
+- 显式参数 `-Enable` / `-Status` / `-Disable` / `-DisableRdp` / `-DeleteAccount` / `-DisableAndDelete` / `-RestoreOriginal` / `-Help` 仍可用于直接调用和自动化；`-Help` 不需要提权。
+- 将原来散落在根目录的单次操作 BAT 移到 `scripts/`，根目录保留 `RDP-QuickAccess.bat` 作为主入口。
+- `scripts/` 中的 BAT 通过父目录定位 `RDP-QuickAccess.ps1`，继续支持中文和空格路径、提权等待和退出码回传。
+
 ## 1.3
 
 - 修改类操作使用机器级互斥锁，避免并发改写账户、防火墙或状态快照。
