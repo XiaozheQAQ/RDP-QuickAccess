@@ -1106,7 +1106,7 @@ function Initialize-RdpAccount {
             Write-Ok '已轮换账户密码。'
         } else {
             $secure = ConvertTo-SecureString -String $Password -AsPlainText -Force
-            New-LocalUser -Name $script:AccountName -Password $secure -Description $script:ManagedDescription -PasswordNeverExpires -AccountNeverExpires -UserMayChangePassword:$false -ErrorAction Stop | Out-Null
+            New-LocalUser -Name $script:AccountName -Password $secure -Description $script:ManagedDescription -PasswordNeverExpires -AccountNeverExpires -UserMayNotChangePassword -ErrorAction Stop | Out-Null
             $createdNew = $true
             Write-Ok '已创建专用本地标准账户。'
         }

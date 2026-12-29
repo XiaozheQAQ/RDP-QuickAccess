@@ -4,7 +4,7 @@
 
 - 修改类操作使用机器级互斥锁，避免并发改写账户、防火墙或状态快照。
 - BAT 提权后等待实际操作结束，并向调用方返回真实退出码。
-- 受管账户 `rdp_access` 要求密码、密码不过期，且不允许自行修改密码。
+- 受管账户 `rdp_access` 要求密码、密码不过期，且不允许自行修改密码。创建账户时使用 Windows PowerShell 5.1 支持的 `-UserMayNotChangePassword`。
 - 会话检查对账户名大小写不敏感；`quser` 在无会话时不再被当成检查失败。
 - 状态文件读取拒绝重解析点；读取时兼容 UTF-8 BOM。
 - 风险提示覆盖 `LocalPort=Any` 且 `RemoteAddress=Any` 的 3389 入站规则。

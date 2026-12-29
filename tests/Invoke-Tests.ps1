@@ -1,4 +1,4 @@
-#requires -Version 5.1
+﻿#requires -Version 5.1
 [CmdletBinding()]
 param()
 
@@ -42,6 +42,8 @@ Assert-True -Condition ($functions.Count -ge 70) -Name "Script defines core func
 
 $bytes = [System.IO.File]::ReadAllBytes($scriptPath)
 Assert-True -Condition ($bytes.Length -ge 3 -and $bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF) -Name 'PS1 is UTF-8 with BOM for Windows PowerShell 5.1'
+$testBytes = [System.IO.File]::ReadAllBytes($PSCommandPath)
+Assert-True -Condition ($testBytes.Length -ge 3 -and $testBytes[0] -eq 0xEF -and $testBytes[1] -eq 0xBB -and $testBytes[2] -eq 0xBF) -Name 'Test script is UTF-8 with BOM for Windows PowerShell 5.1'
 
 . $scriptPath
 
@@ -152,6 +154,8 @@ foreach ($batName in $batFiles) {
 $source = [System.IO.File]::ReadAllText($scriptPath)
 Assert-True -Condition ($source -match 'Global\\RDP-QuickAccess-Instance') -Name 'Mutating operations use a machine-wide mutex'
 Assert-True -Condition ($source -match 'UserMayChangePassword \$false') -Name 'Managed account cannot change its own password'
+Assert-True -Condition ($source -match 'UserMayNotChangePassword') -Name 'New-LocalUser uses the PowerShell 5.1 UserMayNotChangePassword switch'
+Assert-True -Condition ($source -notmatch 'New-LocalUser[^\r\n]*UserMayChangePassword') -Name 'New-LocalUser does not use the unsupported UserMayChangePassword parameter'
 Assert-True -Condition ($source -match 'OrdinalIgnoreCase') -Name 'Session account matching is case-insensitive'
 Assert-True -Condition ($source -match '状态文件是重解析点，拒绝读取') -Name 'State file reparse points are rejected on read'
 
